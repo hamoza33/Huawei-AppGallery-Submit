@@ -11,15 +11,16 @@
 // so the publish workflow hard-stops instead of uploading the APK with an empty
 // country list (Huawei error 204144694 distContryList is empty).
 //
-// Usage: node scripts/setup-app-info.js <appId> [cdpUrl]
+// Usage: node scripts/setup-app-info.js <appId> [cdpUrl] [versionId]
 const { chromium } = require('playwright');
 const { ensureLoggedIn } = require('./huawei-login-helper');
 
 const APP_ID = process.argv[2];
 const CDP_URL = process.argv[3] || process.env.CDP_URL || 'http://localhost:9222';
+const VERSION_ID = (process.argv[4] || process.env.HUAWEI_VERSION_ID || '').replace(/^v/, '');
 
-if (!APP_ID) {
-  console.error('Usage: node scripts/setup-app-info.js <appId> [cdpUrl]');
+if (!APP_ID || !VERSION_ID) {
+  console.error('Usage: node scripts/setup-app-info.js <appId> [cdpUrl] <versionId>');
   process.exit(1);
 }
 
@@ -73,12 +74,17 @@ async function findFrame(page, needle) {
 async function verFrame(page) {
   let best = null, len = 0;
   for (const fr of page.frames()) {
-    if (!/appVersion/.test(fr.url())) continue;
-    let t = 0;
-    try { t = await fr.evaluate(() => (document.body ? document.body.innerText.length : 0)); } catch (_) {}
-    if (t > len) { len = t; best = fr; }
+    const name = fr.name();
+    const url = fr.url();
+    let text = '';
+    try { text = await fr.evaluate(() => (document.body ? document.body.innerText : '')); } catch (_) {}
+    const looksLikeVersion =
+      /appVersion|app-version|distribute\/appVersion/i.test(url) ||
+      /mainIFrameView/i.test(name) ||
+      /Selected countries\/regions|Content rating|Rate by age/i.test(text);
+    if (looksLikeVersion && text.length > len) { len = text.length; best = fr; }
   }
-  return len > 500 ? best : null;
+  return len > 300 ? best : null;
 }
 
 async function clickOK(f) {
@@ -97,24 +103,20 @@ async function clickOK(f) {
   console.log(`Connecting to Chrome CDP at ${CDP_URL}...`);
   const browser = await chromium.connectOverCDP(CDP_URL);
   const context = browser.contexts()[0];
-  const pages = context.pages();
-  for (let i = 1; i < pages.length; i++) { try { await pages[i].close(); } catch (_) {} }
-  const page = context.pages()[0] || (await context.newPage());
-  await ensureLoggedIn(page);
+  const page = await context.newPage();
 
   await setCategoryViaApi();
 
   // ---- App Information page: compatible devices + Casual game ----
   const appInfoUrl = `https://developer.huawei.com/consumer/en/service/josp/agc/index.html#/myApp/${APP_ID}/97458334310914199`;
-  console.log(`Navigating to App Information: ${appInfoUrl}`);
-  await page.goto(appInfoUrl, { waitUntil: 'domcontentloaded', timeout: 40000 });
-  await delay(6000);
+  await ensureLoggedIn(page, appInfoUrl);
+  console.log(`App Information target loaded: ${page.url()}`);
 
   let infoFrame = null;
-  for (let i = 0; i < 12; i++) {
+  for (let i = 0; i < 20; i++) {
     infoFrame = (await findFrame(page, 'Compatible devices')) || (await findFrame(page, 'Categorization'));
     if (infoFrame) break;
-    await delay(3000);
+    await delay(1500);
   }
   if (!infoFrame) fail('App Information page did not load (Compatible devices section not found)');
   console.log(`App Info frame: ${infoFrame.url()}`);
@@ -173,7 +175,24 @@ async function clickOK(f) {
   await clickOK(infoFrame);
   await delay(2000);
 
-  const devVerify = await infoFrame.evaluate(() => {
+  // Re-resolve the iframe after Save. Huawei reloads/replaces it asynchronously;
+  // reading the old detached/empty frame produced a false `Got: []` failure.
+  let verifyFrame = null;
+  for (let i = 0; i < 15; i++) {
+    verifyFrame = (await findFrame(page, 'Compatible devices')) || (await findFrame(page, 'Categorization'));
+    if (verifyFrame) {
+      const ready = await verifyFrame.evaluate(() =>
+        [...document.querySelectorAll('label.el-checkbox')].some((l) =>
+          ['Mobile phone', 'Tablet'].includes((l.querySelector('.el-checkbox__label')?.textContent || '').trim()),
+        ),
+      ).catch(() => false);
+      if (ready) break;
+    }
+    verifyFrame = null;
+    await delay(1000);
+  }
+  if (!verifyFrame) fail('App Information iframe did not reload after Save');
+  const devVerify = await verifyFrame.evaluate(() => {
     return [...document.querySelectorAll('label.el-checkbox')]
       .filter((l) => l.classList.contains('is-checked'))
       .map((l) => (l.querySelector('.el-checkbox__label')?.textContent || '').trim());
@@ -184,19 +203,40 @@ async function clickOK(f) {
   }
 
   // ---- Version page: distribution countries (all except Chinese mainland) ----
-  console.log('Opening Draft version page for countries...');
-  const clickedDraft = await page.evaluate(() => {
-    const cand = [...document.querySelectorAll('span.version-title, span.item-text, li.el-menu-item')].find(
-      (e) => (e.textContent || '').trim() === 'Draft',
-    );
-    if (cand) { cand.click(); return true; }
-    return false;
-  });
-  console.log(`Clicked Draft: ${clickedDraft}`);
+  // Use the exact version route returned by Huawei's API. Clicking a generic
+  // "Draft" sidebar item is ambiguous and can leave the old iframe mounted.
+  if (!VERSION_ID) fail('Huawei versionId was not supplied; cannot open the exact version page');
+  const versionUrl = `https://developer.huawei.com/consumer/en/service/josp/agc/index.html#/myApp/${APP_ID}/v${VERSION_ID}`;
+  console.log(`Opening exact version page for countries: ${versionUrl}`);
+  await page.goto(versionUrl, { waitUntil: 'domcontentloaded', timeout: 40000 });
 
   let vf = null;
-  for (let i = 0; i < 14; i++) { await delay(4000); vf = await verFrame(page); if (vf) break; }
-  if (!vf) fail('appVersion iframe not found (version page did not load)');
+  for (let i = 0; i < 14; i++) { await delay(3000); vf = await verFrame(page); if (vf) break; }
+  if (!vf) fail(`version iframe not found after direct navigation to ${versionUrl}`);
+
+  // Countries are handled only if Huawei's current version state does not
+  // already satisfy the intended invariant. This prevents an interrupted
+  // fallback from toggling an already-correct country selection.
+  const countryState = await vf.evaluate(() => {
+    const selected = [...document.querySelectorAll('label.el-radio')].find(
+      (l) => (l.querySelector('.el-radio__label')?.textContent || '').trim() === 'Selected countries/regions',
+    );
+    const cn = [...document.querySelectorAll('label.el-checkbox')].find(
+      (l) => /Chinese mainland/i.test(l.querySelector('.el-checkbox__label')?.textContent || ''),
+    );
+    return {
+      selectedMode: Boolean(selected?.classList.contains('is-checked')),
+      chinaChecked: cn ? cn.classList.contains('is-checked') : null,
+    };
+  });
+  console.log(`Country state before update: ${JSON.stringify(countryState)}`);
+
+  if (countryState.selectedMode && countryState.chinaChecked === false) {
+    console.log('Countries already configured with Chinese mainland excluded; skipping country mutation');
+    console.log('APP_INFO_SETUP_SUCCESS');
+    await page.close();
+    process.exit(0);
+  }
 
   const radio = await vf.evaluate(() => {
     const r = [...document.querySelectorAll('label.el-radio')].find(
@@ -257,7 +297,10 @@ async function clickOK(f) {
   if (after.saveDisabled === false) fail('Save still enabled after save — country change did not persist');
 
   console.log('APP_INFO_SETUP_SUCCESS');
-  await browser.close();
+  await page.close();
+  // End this CDP client process without calling browser.close(), which could
+  // terminate the shared persistent Chromium session.
+  process.exit(0);
 })().catch((e) => {
   console.error(`APP_INFO_SETUP_FAILED: ${e.message}`);
   process.exit(1);

@@ -44,11 +44,26 @@ async function fillVisibleInput(page, matcher, value) {
 }
 
 async function needsLogin(page) {
-  const text = await visibleBodyText(page);
   const url = page.url();
-  if (url.includes('loginAuth') || url.includes('cloud.huawei.com/CAS')) return true;
-  if (/Phone\/Email\/Login ID|HUAWEI ID login|LOG IN|Verify identity/i.test(text)) return true;
-  return /Sign in|Log in|HUAWEI ID/i.test(text) && !/Apps and atomic services|HANANE|jawad/i.test(text);
+  // Treat Huawei's authentication hosts/routes as authoritative. Do not infer
+  // logout merely from generic "HUAWEI ID" or "Sign in" text in the AGC shell,
+  // because those strings can also appear in an authenticated page header.
+  if (/\/CAS\/portal\/loginAuth\.html/i.test(url) || /(^|\.)id\d*\.cloud\.huawei\.com$/i.test(new URL(url).hostname)) {
+    return true;
+  }
+
+  return page.evaluate(() => {
+    const visible = (el) => {
+      const r = el.getBoundingClientRect();
+      const s = getComputedStyle(el);
+      return r.width > 0 && r.height > 0 && s.display !== 'none' && s.visibility !== 'hidden';
+    };
+    const account = [...document.querySelectorAll('input')].find((el) =>
+      visible(el) && /Phone\/Email\/Login ID|Email|Login ID/i.test(el.placeholder || el.getAttribute('aria-label') || '')
+    );
+    const password = [...document.querySelectorAll('input[type="password"], input.hwid-input-pwd')].find(visible);
+    return Boolean(account && password);
+  }).catch(() => false);
 }
 
 // Detect & solve the NetEase Yidun slider CAPTCHA if it is showing.
@@ -117,12 +132,17 @@ async function acceptCookies(page) {
   await delay(1000);
 }
 
-async function ensureLoggedIn(page) {
-  console.log('Checking Huawei login status...');
-  await page.goto(ACCOUNT_HOME, { waitUntil: 'domcontentloaded', timeout: 30000 });
+// Navigate to the actual page the automation needs before making any login
+// decision. The persistent CDP browser already owns the authoritative session;
+// injecting exported cookies here can overwrite a newer live session with stale
+// cookies and force an unnecessary login.
+async function ensureLoggedIn(page, targetUrl = ACCOUNT_HOME) {
+  console.log(`Opening Huawei target page: ${targetUrl}`);
+  await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 40000 });
   await delay(6000);
+
   if (!(await needsLogin(page))) {
-    console.log('Already logged in.');
+    console.log('Existing Huawei browser session is valid; continuing without login.');
     await acceptCookies(page);
     return;
   }
@@ -130,12 +150,14 @@ async function ensureLoggedIn(page) {
   const email = process.env.HUAWEI_LOGIN_EMAIL;
   const password = process.env.HUAWEI_LOGIN_PASSWORD;
   if (!email || !password) {
-    throw new Error('Session expired and HUAWEI_LOGIN_EMAIL / HUAWEI_LOGIN_PASSWORD are not set.');
+    throw new Error(
+      'Huawei redirected the target page to login and HUAWEI_LOGIN_EMAIL / HUAWEI_LOGIN_PASSWORD are not set.'
+    );
   }
 
-  console.log('Session expired. Auto-logging in...');
-  await page.goto('https://developer.huawei.com/consumer/en/service/josp/agc/index.html', { waitUntil: 'domcontentloaded', timeout: 30000 });
-  await delay(3000);
+  console.log('Huawei redirected to authentication. Auto-logging in with credentials...');
+  // A direct target-page navigation normally lands on the HUAWEI ID form. If
+  // Huawei instead shows its public sign-in page, click through to that form.
   await clickVisibleText(page, /^(Sign in|Log in)$/i);
   await delay(5000);
 
@@ -176,12 +198,14 @@ async function ensureLoggedIn(page) {
   await handleTrustPrompt(page);
   await acceptCookies(page);
 
-  await page.goto(ACCOUNT_HOME, { waitUntil: 'domcontentloaded', timeout: 30000 });
-  await delay(5000);
+  // Return to the originally requested app/version page after authentication,
+  // rather than stopping at the generic account home.
+  await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 40000 });
+  await delay(6000);
   if (await needsLogin(page)) {
     throw new Error('Huawei auto-login did not complete. Check credentials, CAPTCHA, or verification code.');
   }
-  console.log('Auto-login successful.');
+  console.log(`Auto-login successful; target page loaded: ${targetUrl}`);
 }
 
 module.exports = { ensureLoggedIn, solveSliderCaptcha, maybeSolveCaptcha };

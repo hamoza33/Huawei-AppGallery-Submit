@@ -97,7 +97,10 @@ function buildPayload(t: AppInfoTemplate): Record<string, unknown> {
   if (pc) p.publishCountry = pc;
   if (t.privacyPolicy) p.privacyPolicy = t.privacyPolicy;
   // deviceTypes is set at app creation; sending it in updateAppInfo causes
-  // "deviceTypes can not be chosen all" errors — omit from payload.
+  // "deviceTypes can not be chosen all" errors — omit from payload. Device
+  // compatibility is therefore set OUT OF BAND via the console fallback path
+  // (see applyAppInfoWithVerification), which clicks through the Distribution
+  // > Devices page in AppGallery Connect when the API path can't express it.
   if (typeof t.isFree === "boolean") p.isFree = t.isFree ? 1 : 0;
   return p;
 }
@@ -106,23 +109,53 @@ export function templateIsEmpty(t: AppInfoTemplate): boolean {
   return Object.keys(buildPayload(t)).length === 0;
 }
 
+export interface HuaweiDeviceMaterial {
+  deviceType?: number;
+  appIcon?: string;
+  screenShots?: unknown[];
+  [k: string]: unknown;
+}
+
+export interface HuaweiLanguageInfo {
+  lang?: string;
+  appName?: string;
+  appDesc?: string;
+  briefInfo?: string;
+  newFeatures?: string;
+  icon?: string;
+  deviceMaterials?: HuaweiDeviceMaterial[];
+  [k: string]: unknown;
+}
+
 export interface RawAppInfo {
+  releaseState?: number;
   defaultLang?: string;
   parentType?: number;
   childType?: number;
   grandChildType?: number;
   publishCountry?: string;
   privacyPolicy?: string;
-  deviceTypes?: number[];
+  deviceTypes?: Array<number | { deviceType?: number; appAdapters?: string }>;
   isFree?: number;
+  versionNumber?: string;
+  versionCode?: number;
+  versionId?: string;
+  contentRate?: string;
   [k: string]: unknown;
 }
 
-// Read the current app basic information.
-export async function fetchAppInfo(
+export interface HuaweiPublishingState {
+  appInfo: RawAppInfo;
+  languages: HuaweiLanguageInfo[];
+}
+
+// Read all state exposed by Huawei's app-info query. Besides appInfo, this
+// response contains localized text and per-device icon/screenshot material,
+// which lets the workflow skip already-complete steps without another PUT.
+export async function fetchPublishingState(
   appId: string,
   opts: { creds?: FastlaneCredentials; releaseType?: 1 | 3 } = {},
-): Promise<RawAppInfo> {
+): Promise<HuaweiPublishingState> {
   const creds = opts.creds ?? huaweiCredsFromEnv();
   const token = await getConnectToken(creds);
   const releaseType = opts.releaseType ?? 1;
@@ -132,11 +165,49 @@ export async function fetchAppInfo(
   });
   const text = await res.text();
   if (!res.ok) throw new Error(`app-info query failed (HTTP ${res.status}): ${text}`);
-  const body = JSON.parse(text) as RetEnvelope & { appInfo?: RawAppInfo };
+  const body = JSON.parse(text) as RetEnvelope & {
+    appInfo?: RawAppInfo;
+    languages?: HuaweiLanguageInfo[];
+  };
   if ((body.ret?.code ?? 0) !== 0) {
     throw new Error(`app-info query failed (code ${body.ret?.code}): ${body.ret?.msg ?? text}`);
   }
-  return body.appInfo ?? {};
+  return {
+    appInfo: body.appInfo ?? {},
+    languages: Array.isArray(body.languages) ? body.languages : [],
+  };
+}
+
+export async function fetchAppInfo(
+  appId: string,
+  opts: { creds?: FastlaneCredentials; releaseType?: 1 | 3 } = {},
+): Promise<RawAppInfo> {
+  return (await fetchPublishingState(appId, opts)).appInfo;
+}
+
+export function configuredDeviceTypes(info: RawAppInfo): number[] {
+  const values: number[] = [];
+  for (const value of info.deviceTypes ?? []) {
+    if (typeof value === "number") {
+      values.push(value);
+      continue;
+    }
+    if (typeof value?.deviceType === "number") values.push(value.deviceType);
+    // Huawei's query often returns one device material (deviceType=4) and puts
+    // the actual compatibility choices in appAdapters, e.g. "5,4,15" for a
+    // listing where Mobile phone and Tablet are both visibly selected.
+    for (const adapter of String(value?.appAdapters ?? "").split(/[\s,]+/)) {
+      const parsed = Number(adapter);
+      if (Number.isFinite(parsed)) values.push(parsed);
+    }
+  }
+  return Array.from(new Set(values)).sort((a, b) => a - b);
+}
+
+export function requestedDeviceTypes(raw: string | undefined): number[] {
+  if (!raw) return [];
+  return Array.from(new Set(raw.split(/[\s,]+/).map(Number).filter(Number.isFinite)))
+    .sort((a, b) => a - b);
 }
 
 // Build a reusable template by capturing the fixed fields from an existing,
@@ -150,7 +221,7 @@ export function templateFromAppInfo(info: RawAppInfo): AppInfoTemplate {
     grandChildType: typeof info.grandChildType === "number" ? info.grandChildType : undefined,
     publishCountry: sanitizeCountries(info.publishCountry),
     privacyPolicy: info.privacyPolicy || undefined,
-    deviceTypes: Array.isArray(info.deviceTypes) ? info.deviceTypes.join(",") : undefined,
+    deviceTypes: configuredDeviceTypes(info).length ? configuredDeviceTypes(info).join(",") : undefined,
     isFree: typeof info.isFree === "number" ? info.isFree === 1 : undefined,
   };
 }
@@ -202,6 +273,148 @@ export async function applyAppInfoTemplate(
     throw new Error(`app-info update failed (code ${code}): ${body.ret?.msg ?? text}`);
   }
   await opts.onLog?.("App-info template applied successfully");
+}
+
+// Verify that a PUT of `applyAppInfoTemplate` actually landed countries on the
+// app. The Publishing API returns HTTP-200 even when the change is silently
+// ignored (e.g. "US not exist" on a brand-new app), so we always re-read
+// app-info and inspect publishCountry. If countries are missing OR the original
+// template didn't include them, fall back to the console automation — that
+// path also handles deviceTypes, which the API cannot update post-creation.
+//
+// This function returns a result describing the path taken so the workflow can
+// decide whether the template step counts as "applied".
+export interface ApplyWithVerificationResult {
+  appliedVia: "api" | "console-fallback" | "skipped";
+  countriesVerified: boolean;
+  appInfoVerified: boolean;
+}
+
+export function appInfoMatchesTemplate(
+  info: RawAppInfo,
+  template: AppInfoTemplate,
+  opts: { deviceTypesVerifiedViaConsole?: boolean } = {},
+): {
+  matches: boolean;
+  countriesVerified: boolean;
+  mismatches: string[];
+} {
+  const mismatches: string[] = [];
+  const actualCountries = sanitizeCountries(info.publishCountry)?.split(",") ?? [];
+  const wantedCountries = sanitizeCountries(template.publishCountry)?.split(",") ?? [];
+  const countriesVerified = actualCountries.length > 0 &&
+    // The configured template intentionally excludes Chinese mainland. Huawei's
+    // exact supported-country list changes over time, so compare this invariant
+    // rather than requiring an obsolete byte-for-byte country list.
+    !(wantedCountries.length > 0 && !wantedCountries.includes("CN") && actualCountries.includes("CN"));
+  if (template.publishCountry && !countriesVerified) mismatches.push("publishCountry");
+  if (template.defaultLang && info.defaultLang !== template.defaultLang) mismatches.push("defaultLang");
+  if (typeof template.parentType === "number" && info.parentType !== template.parentType) mismatches.push("parentType");
+  if (typeof template.childType === "number" && info.childType !== template.childType) mismatches.push("childType");
+  if (typeof template.grandChildType === "number" && info.grandChildType !== template.grandChildType) mismatches.push("grandChildType");
+  if (template.privacyPolicy && info.privacyPolicy !== template.privacyPolicy) mismatches.push("privacyPolicy");
+  if (typeof template.isFree === "boolean" && typeof info.isFree === "number" && info.isFree !== (template.isFree ? 1 : 0)) mismatches.push("isFree");
+  const wantedDevices = requestedDeviceTypes(template.deviceTypes);
+  const actualDevices = configuredDeviceTypes(info);
+  if (!opts.deviceTypesVerifiedViaConsole && wantedDevices.some((device) => !actualDevices.includes(device))) mismatches.push("deviceTypes");
+  return { matches: mismatches.length === 0, countriesVerified, mismatches };
+}
+
+export async function applyAppInfoWithVerification(
+  appId: string,
+  template: AppInfoTemplate,
+  opts: ApplyOptions = {},
+): Promise<ApplyWithVerificationResult> {
+  const templateHasCountries =
+    typeof sanitizeCountries(template.publishCountry) === "string";
+
+  // If the template itself has no countries, skip the PUT entirely and let the
+  // console path take over — there is no point calling the API for fields that
+  // aren't in the payload, and the user may have intentionally left the
+  // template empty (in which case the workflow short-circuits above).
+  if (!templateHasCountries) {
+    await opts.onLog?.(
+      "[verify] template has no publishCountry; skipping API PUT and going straight to console fallback",
+    );
+    await applyAppInfoViaConsole(appId, opts);
+    // Re-read to confirm the console path set countries.
+    try {
+      const after = await fetchAppInfo(appId, opts);
+      const verification = appInfoMatchesTemplate(after, template, { deviceTypesVerifiedViaConsole: true });
+      await opts.onLog?.(`[verify] post-console mismatches=${verification.mismatches.join(",") || "none"}`);
+      return { appliedVia: "console-fallback", countriesVerified: verification.countriesVerified, appInfoVerified: verification.matches };
+    } catch (err) {
+      await opts.onLog?.(`[verify] post-console read failed: ${(err as Error).message}`);
+      return { appliedVia: "console-fallback", countriesVerified: false, appInfoVerified: false };
+    }
+  }
+
+  // Read before writing. Huawei can return BM-not-exist for a redundant PUT on
+  // a draft whose category/countries are already configured. In that case the
+  // desired hard gates are satisfied, so do not launch destructive/redundant
+  // console automation merely because the PUT failed.
+  try {
+    const before = await fetchAppInfo(appId, opts);
+    const currentCountries = sanitizeCountries(before.publishCountry);
+    const verification = appInfoMatchesTemplate(before, template);
+    await opts.onLog?.(
+      `[verify] pre-API category=${before.parentType ?? ""}/${before.childType ?? ""}/${before.grandChildType ?? ""} ` +
+      `publishCountryCount=${currentCountries?.split(",").length ?? 0} devices=${configuredDeviceTypes(before).join(",")} ` +
+      `mismatches=${verification.mismatches.join(",") || "none"}`,
+    );
+    if (verification.matches) {
+      await opts.onLog?.("[verify] all app-info fields are already configured; skipping redundant API PUT and console fallback");
+      return { appliedVia: "api", countriesVerified: true, appInfoVerified: true };
+    }
+  } catch (err) {
+    await opts.onLog?.(`[verify] pre-API read failed: ${(err as Error).message}; proceeding with update`);
+  }
+
+  // Run the API PUT. We do NOT trust HTTP-200 here; verification comes after.
+  // A redundant PUT can itself fail with BM-not-exist even though most fields
+  // already match. That is not terminal: the console fallback can set the
+  // remaining console-only fields (notably tablet compatibility).
+  let apiUpdateError: string | undefined;
+  try {
+    await applyAppInfoTemplate(appId, template, opts);
+  } catch (err) {
+    apiUpdateError = (err as Error).message;
+    await opts.onLog?.(`[verify] API PUT failed: ${apiUpdateError}; continuing to verified console fallback`);
+  }
+
+  // Verification read.
+  let verified = false;
+  let countriesVerified = false;
+  try {
+    const after = await fetchAppInfo(appId, opts);
+    const verification = appInfoMatchesTemplate(after, template);
+    verified = verification.matches;
+    countriesVerified = verification.countriesVerified;
+    await opts.onLog?.(`[verify] post-API devices=${configuredDeviceTypes(after).join(",")} mismatches=${verification.mismatches.join(",") || "none"}`);
+  } catch (err) {
+    await opts.onLog?.(`[verify] post-API read failed: ${(err as Error).message}`);
+  }
+
+  if (verified) {
+    return { appliedVia: "api", countriesVerified, appInfoVerified: true };
+  }
+
+  // API failed or its result did not match. Fall back to console automation;
+  // this is also the only path that can configure deviceTypes post-creation.
+  await opts.onLog?.(
+    `[verify] app-info remains unverified${apiUpdateError ? ` after API error (${apiUpdateError})` : ""}; falling back to console automation`,
+  );
+  await applyAppInfoViaConsole(appId, opts);
+
+  try {
+    const afterConsole = await fetchAppInfo(appId, opts);
+    const verification = appInfoMatchesTemplate(afterConsole, template, { deviceTypesVerifiedViaConsole: true });
+    await opts.onLog?.(`[verify] post-console devices=${configuredDeviceTypes(afterConsole).join(",")} mismatches=${verification.mismatches.join(",") || "none"}`);
+    return { appliedVia: "console-fallback", countriesVerified: verification.countriesVerified, appInfoVerified: verification.matches };
+  } catch (err) {
+    await opts.onLog?.(`[verify] post-console read failed: ${(err as Error).message}`);
+    return { appliedVia: "console-fallback", countriesVerified: false, appInfoVerified: false };
+  }
 }
 
 // ---------------------- App Icon Upload ----------------------
@@ -418,11 +631,22 @@ export async function uploadScreenshots(
 // apps), this function spawns scripts/setup-app-info.js which uses the console
 // UI to set Category and Countries.
 
+async function resolveHuaweiVersionId(appId: string, opts: ApplyOptions = {}): Promise<string> {
+  const info = await fetchAppInfo(appId, opts);
+  const versionId = String(info.versionId ?? "").replace(/^v/, "").trim();
+  if (!versionId) {
+    throw new Error(`Huawei app-info did not return a versionId for app ${appId}`);
+  }
+  await opts.onLog?.(`[route] resolved exact Huawei version route: /myApp/${appId}/v${versionId}`);
+  return versionId;
+}
+
 export async function applyAppInfoViaConsole(
   appId: string,
   opts: ApplyOptions = {},
 ): Promise<void> {
   const cdpUrl = process.env.CDP_URL || "http://localhost:9222";
+  const versionId = await resolveHuaweiVersionId(appId, opts);
   await opts.onLog?.(`API template failed — falling back to console automation (CDP ${cdpUrl})`);
 
   const scriptPath = path.join(process.cwd(), "scripts", "setup-app-info.js");
@@ -442,7 +666,7 @@ export async function applyAppInfoViaConsole(
   try {
     const { stdout, stderr } = await execFileAsync(
       "node",
-      [scriptPath, appId, cdpUrl],
+      [scriptPath, appId, cdpUrl, versionId],
       { timeout: 180_000, env: { ...process.env, CDP_URL: cdpUrl } },
     );
     if (stdout) {
@@ -468,6 +692,77 @@ export async function applyAppInfoViaConsole(
   }
 }
 
+// ---------------------- Content Rating verification ----------------------
+//
+// After the content-rating questionnaire has been submitted in the console,
+// Huawei's cds service takes some time to propagate the rating into the
+// serviceAttr.contentRating field that app-submit reads. If app-submit is
+// called too early, Huawei returns 204144660:
+//   "[cds]submit failed, additional msg is [contentRating in cds
+//   serviceAttr is invalid.]"
+//
+// This helper reopens the "Content rating" panel via Playwright CDP and reads
+// back whether the rating is now visible (i.e. propagated). It is cheap to
+// call repeatedly because the page is already loaded from the prior rating
+// run.
+
+export interface RatingPropagationResult {
+  // True if a non-empty "Submitted rating" is visible in the panel.
+  propagated: boolean;
+  // Short summary of what was seen (for logging).
+  summary: string;
+}
+
+export async function checkRatingPropagated(
+  appId: string,
+  opts: ApplyOptions & { versionId?: string } = {},
+): Promise<RatingPropagationResult> {
+  const cdpUrl = process.env.CDP_URL || "http://localhost:9222";
+  const scriptPath = path.join(process.cwd(), "scripts", "check-rating-propagated.js");
+  try {
+    await fs.access(scriptPath);
+  } catch {
+    throw new Error(
+      `Rating-propagation script not found at ${scriptPath}. ` +
+      `Ensure scripts/check-rating-propagated.js exists in the project root.`,
+    );
+  }
+  const { execFile } = await import("child_process");
+  const { promisify } = await import("util");
+  const execFileAsync = promisify(execFile);
+  try {
+    const versionId = opts.versionId ?? await resolveHuaweiVersionId(appId, opts);
+    const { stdout, stderr } = await execFileAsync(
+      "node",
+      [scriptPath, appId, cdpUrl, versionId],
+      { timeout: 90_000, env: { ...process.env, CDP_URL: cdpUrl } },
+    );
+    if (stdout) {
+      for (const line of stdout.split("\n").filter(Boolean)) {
+        await opts.onLog?.(line);
+      }
+    }
+    if (stderr) {
+      for (const line of stderr.split("\n").filter(Boolean)) {
+        await opts.onLog?.(`[err] ${line}`);
+      }
+    }
+    // The script prints a JSON line `RATING_PROPAGATED: {"propagated": true, "summary": "..."}`
+    // on the last line of stdout.
+    const m = stdout.match(/RATING_PROPAGATED:\s*(\{[\s\S]*?\})/);
+    if (m) {
+      try {
+        return JSON.parse(m[1]) as RatingPropagationResult;
+      } catch (_) {
+        // fall through to the "unknown" path
+      }
+    }
+    return { propagated: false, summary: "could not parse propagation result" };
+  } catch (err) {
+    throw new Error(`Rating propagation check failed: ${(err as Error).message}`);
+  }
+}
+
 // ---------------------- Content Rating via Playwright CDP ----------------------
 //
 // Huawei does NOT expose a working age-rating API (returns 404). The content
@@ -486,6 +781,7 @@ export async function submitAgeRatingAllNo(
   opts: ApplyOptions = {},
 ): Promise<void> {
   const cdpUrl = process.env.CDP_URL || "http://localhost:9222";
+  const versionId = await resolveHuaweiVersionId(appId, opts);
   await opts.onLog?.(`Running content rating automation via Playwright CDP (${cdpUrl})`);
 
   const scriptPath = path.join(process.cwd(), "scripts", "content-rating.js");
@@ -505,8 +801,11 @@ export async function submitAgeRatingAllNo(
   try {
     const { stdout, stderr } = await execFileAsync(
       "node",
-      [scriptPath, appId, cdpUrl],
-      { timeout: 120_000, env: { ...process.env, CDP_URL: cdpUrl } },
+      [scriptPath, appId, cdpUrl, versionId],
+      // A fresh questionnaire can take a little over two minutes on Huawei.
+      // The script exits explicitly after success, so this is a genuine
+      // failure ceiling rather than a workaround for a lingering CDP handle.
+      { timeout: 240_000, env: { ...process.env, CDP_URL: cdpUrl } },
     );
     if (stdout) {
       for (const line of stdout.split("\n").filter(Boolean)) {

@@ -30,3 +30,13 @@ fastlane_runner/fastlane/README.md
 data/
 uploads/
 /data/
+
+# Persistent Huawei browser/auth state and forensic/debug scripts
+cookies.json*
+scripts/*.bak
+scripts/*.corrupt-*.bak
+scripts/_*.js
+scripts/debug-*.js
+scripts/inject-*.js
+scripts/test-login.js
+scripts/check-appinfo.js

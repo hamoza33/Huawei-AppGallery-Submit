@@ -9,7 +9,7 @@ import { TARGET_LOCALES, DEFAULT_LOCALE, normalizeTargetLocales, toHuaweiLocale 
 import { generateScreenshots } from "./screenshots";
 import { resolveAppId, publishApk, updateLocalization, submitForReview } from "./fastlane";
 import { writeFastlaneMetadata, writeChangelog } from "./fastlane-metadata";
-import { applyAppInfoTemplate, applyAppInfoViaConsole, templateIsEmpty, uploadAppIcon, uploadScreenshots, submitAgeRatingAllNo } from "./huawei-app-info";
+import { applyAppInfoWithVerification, templateIsEmpty, uploadAppIcon, uploadScreenshots, submitAgeRatingAllNo, checkRatingPropagated, fetchPublishingState, type HuaweiLanguageInfo } from "./huawei-app-info";
 import { resolveAppTemplate } from "./app-template";
 import type { Upload } from "@prisma/client";
 
@@ -281,6 +281,57 @@ async function publishStep(
   }
 }
 
+async function logSkip(uploadId: string, stepId: PublishStepId, reason: string): Promise<void> {
+  await logEvent(uploadId, "info", `[step:${stepId}:skip] Already configured in Huawei: ${reason}; continuing`);
+}
+
+function normalized(value: string | null | undefined): string {
+  return (value ?? "").trim();
+}
+
+function findHuaweiLanguage(languages: HuaweiLanguageInfo[], lang: string): HuaweiLanguageInfo | undefined {
+  return languages.find((entry) => entry.lang?.toLowerCase() === lang.toLowerCase());
+}
+
+function localizationMatches(
+  remote: HuaweiLanguageInfo | undefined,
+  local: { title: string; description: string; shortDescription: string; whatsNew?: string | null },
+): boolean {
+  if (!remote) return false;
+  return normalized(remote.appName) === normalized(local.title).slice(0, 64) &&
+    normalized(remote.appDesc) === normalized(local.description).slice(0, 8000) &&
+    normalized(remote.briefInfo) === normalized(local.shortDescription).slice(0, 80) &&
+    (!normalized(local.whatsNew) || normalized(remote.newFeatures) === normalized(local.whatsNew).slice(0, 500));
+}
+
+function languageHasIcon(remote: HuaweiLanguageInfo | undefined): boolean {
+  if (!remote) return false;
+  if (normalized(remote.icon)) return true;
+  return (remote.deviceMaterials ?? []).some((material) => Boolean(normalized(material.appIcon)));
+}
+
+function languageScreenshotCount(remote: HuaweiLanguageInfo | undefined): number {
+  if (!remote) return 0;
+  return Math.max(0, ...(remote.deviceMaterials ?? []).map((material) => Array.isArray(material.screenShots) ? material.screenShots.length : 0));
+}
+
+function versionAlreadyUploaded(
+  appInfo: { versionCode?: number; versionNumber?: string },
+  upload: { versionCode: number | null; versionName: string | null },
+): boolean {
+  if (typeof upload.versionCode === "number" && typeof appInfo.versionCode === "number") {
+    return appInfo.versionCode === upload.versionCode;
+  }
+  return Boolean(upload.versionName && appInfo.versionNumber && upload.versionName === appInfo.versionNumber);
+}
+
+function huaweiAlreadySubmitted(releaseState: number | undefined): boolean {
+  // Huawei uses 7 for an editable draft. State 4 is returned immediately after
+  // a successful app-submit (under review), while 1/11 are other non-draft
+  // submitted/released states observed by the API.
+  return releaseState === 1 || releaseState === 4 || releaseState === 11;
+}
+
 export async function stepPublishToHuawei(uploadId: string) {
   const upload = await prisma.upload.findUniqueOrThrow({
     where: { id: uploadId },
@@ -299,6 +350,12 @@ export async function stepPublishToHuawei(uploadId: string) {
 
   const appId = upload.huaweiApp.agcAppId;
   const onLog = (line: string) => logEvent(uploadId, "info", `[fastlane] ${line}`);
+  const initialPublishingState = await fetchPublishingState(appId);
+  if (huaweiAlreadySubmitted(initialPublishingState.appInfo.releaseState)) {
+    await logSkip(uploadId, "publish:submit", `Huawei releaseState=${initialPublishingState.appInfo.releaseState} is already submitted/non-draft`);
+    await setStatus(uploadId, { status: "SUBMITTED", currentStep: "submitted", progress: 100, errorMessage: null });
+    return;
+  }
   const isAab = /\.aab$/i.test(upload.filename) || /\.aab$/i.test(upload.apkPath);
   const assetDir = uploadAssetDir(uploadId);
   const template = await resolveAppTemplate();
@@ -307,31 +364,35 @@ export async function stepPublishToHuawei(uploadId: string) {
 
   // 1) Apply app-info template FIRST (countries, category, device types).
   //    Huawei requires publishCountry before APK upload (error 204144694).
-  //    The API often fails for new apps ("US not exist", "BT not exist").
-  //    When the API fails, fall back to Playwright CDP console automation.
+  //    The API often fails for new apps ("US not exist", "BT not exist") AND
+  //    sometimes returns HTTP-200 while silently ignoring the change. We never
+  //    trust HTTP-200 here: the orchestrator (applyAppInfoWithVerification)
+  //    re-reads app-info and only counts success when publishCountry is
+  //    actually set. If verification fails, OR if the template didn't include
+  //    countries at all, the console fallback path runs (which also handles
+  //    deviceTypes, since the API cannot update them post-creation).
   let templateApplied = false;
   if (!templateIsEmpty(template)) {
     const r = await publishStep(uploadId, "publish:template", "Apply app-info template (countries/category)", 87, async () => {
-      await applyAppInfoTemplate(appId, template, {
+      const result = await applyAppInfoWithVerification(appId, template, {
         onLog: (line) => logEvent(uploadId, "info", `[app-info] ${line}`),
       });
+      if (!result.appInfoVerified) {
+        throw new Error(
+          `App-info template verification failed (appliedVia=${result.appliedVia}, countriesVerified=${result.countriesVerified})`,
+        );
+      }
     });
     if (r.ok) {
       templateApplied = true;
+      await logEvent(uploadId, "info", `[step:publish:flags] collectPersonalData=${template.collectPersonalData ? "true" : "false"} genAiNotInvolved=${template.genAiNotInvolved ? "true" : "false"}`);
     } else {
-      await logEvent(uploadId, "warn", `API template failed: ${r.error}. Trying console automation...`);
-      const consoleFallback = await publishStep(uploadId, "publish:template:console", "Set countries/category via console (fallback)", 88, async () => {
-        await applyAppInfoViaConsole(appId, {
-          onLog: (line) => logEvent(uploadId, "info", line),
-        });
-      });
-      if (consoleFallback.ok) {
-        templateApplied = true;
-      } else {
-        const summary = `API: ${r.error}; Console fallback: ${consoleFallback.error}`;
-        failures.push({ step: "App-info template", error: summary });
-        throw new Error(`Publish failed before APK upload. Countries/category/template were not set. ${summary}`);
-      }
+      // applyAppInfoWithVerification already owns the API→console fallback and
+      // verifies the final Huawei state. Never accept an unverified second
+      // console run here, and never continue to binary upload on a failed gate.
+      const summary = r.error ?? "unknown app-info verification error";
+      failures.push({ step: "App-info template", error: summary });
+      throw new Error(`Publish failed before APK upload. Countries/category/device compatibility were not verified. ${summary}`);
     }
   } else {
     await logEvent(uploadId, "info", "[step:publish:template:skip] No app-info template configured");
@@ -341,58 +402,94 @@ export async function stepPublishToHuawei(uploadId: string) {
     throw new Error("Publish failed before APK upload. Countries/category/template were not set.");
   }
 
-  // 2) Push localized metadata.
+  // Read Huawei once before the remaining steps. Each mutation re-reads before
+  // deciding to skip, so stale state can never cause a false skip.
+  let publishingState = await fetchPublishingState(appId);
+
+  // 2) Push localized metadata, but only for languages whose desired text is
+  // not already present in Huawei.
   if (upload.localizations.length > 0) {
-    const r = await publishStep(uploadId, "publish:metadata", "Push localized metadata", 89, async () => {
-      const metadataPath = await writeFastlaneMetadata(assetDir, upload.localizations);
-      await updateLocalization(appId, metadataPath, { onLog });
-      await prisma.localization.updateMany({
-        where: { uploadId },
-        data: { uploadedToHuaweiAt: new Date() },
+    const pendingLocalizations = upload.localizations.filter((loc) =>
+      !localizationMatches(findHuaweiLanguage(publishingState.languages, toHuaweiLocale(loc.locale)), loc),
+    );
+    if (pendingLocalizations.length === 0) {
+      await logSkip(uploadId, "publish:metadata", `all ${upload.localizations.length} localized metadata records match`);
+    } else {
+      const r = await publishStep(uploadId, "publish:metadata", `Push ${pendingLocalizations.length} missing/changed localizations`, 89, async () => {
+        const metadataPath = await writeFastlaneMetadata(assetDir, pendingLocalizations);
+        await updateLocalization(appId, metadataPath, { onLog });
+        const after = await fetchPublishingState(appId);
+        const mismatched = pendingLocalizations.filter((loc) =>
+          !localizationMatches(findHuaweiLanguage(after.languages, toHuaweiLocale(loc.locale)), loc),
+        );
+        if (mismatched.length) throw new Error(`Huawei localization verification failed: ${mismatched.map((l) => l.locale).join(", ")}`);
+        publishingState = after;
+        await prisma.localization.updateMany({ where: { uploadId }, data: { uploadedToHuaweiAt: new Date() } });
       });
-    });
-    if (!r.ok) failures.push({ step: "Localized metadata", error: r.error! });
+      if (!r.ok) failures.push({ step: "Localized metadata", error: r.error! });
+    }
   }
 
-  // Every localized language in App Information requires its own icon and
-  // screenshots (Huawei flags languages without them as "to be configured" and
-  // blocks the version). Upload the same assets for each selected language.
-  const huaweiLangs =
-    upload.localizations.length > 0
-      ? Array.from(new Set(upload.localizations.map((l) => toHuaweiLocale(l.locale))))
-      : ["en-US"];
+  const huaweiLangs = upload.localizations.length > 0
+    ? Array.from(new Set(upload.localizations.map((l) => toHuaweiLocale(l.locale))))
+    : ["en-US"];
 
-  // 3) Upload app icon for every language.
+  // 3) Upload only icons missing from Huawei. Huawei may expose only the
+  // default-language icon; absent per-language values must not be treated as set.
   if (upload.iconPath) {
-    const r = await publishStep(uploadId, "publish:icon", `Upload app icon (${huaweiLangs.length} languages)`, 91, async () => {
-      for (const lang of huaweiLangs) {
-        await uploadAppIcon(appId, upload.iconPath!, lang, {
-          onLog: (line) => logEvent(uploadId, "info", `[icon:${lang}] ${line}`),
-        });
-      }
-    });
-    if (!r.ok) failures.push({ step: "App icon", error: r.error! });
+    const missingIconLangs = huaweiLangs.filter((lang) => !languageHasIcon(findHuaweiLanguage(publishingState.languages, lang)));
+    if (missingIconLangs.length === 0) {
+      await logSkip(uploadId, "publish:icon", `icons exist for all ${huaweiLangs.length} languages`);
+    } else {
+      const r = await publishStep(uploadId, "publish:icon", `Upload app icon (${missingIconLangs.length} missing languages)`, 91, async () => {
+        for (const lang of missingIconLangs) {
+          const latest = await fetchPublishingState(appId);
+          if (languageHasIcon(findHuaweiLanguage(latest.languages, lang))) {
+            await logSkip(uploadId, "publish:icon", `${lang} icon appeared before upload`);
+            publishingState = latest;
+            continue;
+          }
+          await uploadAppIcon(appId, upload.iconPath!, lang, { onLog: (line) => logEvent(uploadId, "info", `[icon:${lang}] ${line}`) });
+        }
+        const after = await fetchPublishingState(appId);
+        const stillMissing = missingIconLangs.filter((lang) => !languageHasIcon(findHuaweiLanguage(after.languages, lang)));
+        if (stillMissing.length) throw new Error(`Huawei icon verification failed: ${stillMissing.join(", ")}`);
+        publishingState = after;
+      });
+      if (!r.ok) failures.push({ step: "App icon", error: r.error! });
+    }
   } else {
     await logEvent(uploadId, "warn", "[step:publish:icon:skip] No icon extracted from APK");
   }
 
-  // 4) Upload screenshots for every language.
+  // 4) Upload screenshots only where Huawei has fewer than the desired count.
   if (upload.screenshots && upload.screenshots.length >= 3) {
-    const r = await publishStep(uploadId, "publish:screenshots", `Upload ${upload.screenshots.length} screenshots (${huaweiLangs.length} languages)`, 93, async () => {
-      const screenshotPaths = upload.screenshots
-        .sort((a, b) => a.ordering - b.ordering)
-        .map((s) => s.path);
-      for (const lang of huaweiLangs) {
-        await uploadScreenshots(appId, screenshotPaths, lang, {
-          onLog: (line) => logEvent(uploadId, "info", `[screenshots:${lang}] ${line}`),
-        });
-      }
-      await prisma.screenshot.updateMany({
-        where: { uploadId },
-        data: { uploadedToHuaweiAt: new Date() },
+    const desiredScreenshotCount = upload.screenshots.length;
+    const missingScreenshotLangs = huaweiLangs.filter((lang) =>
+      languageScreenshotCount(findHuaweiLanguage(publishingState.languages, lang)) < desiredScreenshotCount,
+    );
+    if (missingScreenshotLangs.length === 0) {
+      await logSkip(uploadId, "publish:screenshots", `${desiredScreenshotCount} screenshots exist for all ${huaweiLangs.length} languages`);
+    } else {
+      const r = await publishStep(uploadId, "publish:screenshots", `Upload ${desiredScreenshotCount} screenshots (${missingScreenshotLangs.length} incomplete languages)`, 93, async () => {
+        const screenshotPaths = [...upload.screenshots].sort((a, b) => a.ordering - b.ordering).map((s) => s.path);
+        for (const lang of missingScreenshotLangs) {
+          const latest = await fetchPublishingState(appId);
+          if (languageScreenshotCount(findHuaweiLanguage(latest.languages, lang)) >= desiredScreenshotCount) {
+            await logSkip(uploadId, "publish:screenshots", `${lang} screenshots appeared before upload`);
+            publishingState = latest;
+            continue;
+          }
+          await uploadScreenshots(appId, screenshotPaths, lang, { onLog: (line) => logEvent(uploadId, "info", `[screenshots:${lang}] ${line}`) });
+        }
+        const after = await fetchPublishingState(appId);
+        const stillMissing = missingScreenshotLangs.filter((lang) => languageScreenshotCount(findHuaweiLanguage(after.languages, lang)) < desiredScreenshotCount);
+        if (stillMissing.length) throw new Error(`Huawei screenshot verification failed: ${stillMissing.join(", ")}`);
+        publishingState = after;
+        await prisma.screenshot.updateMany({ where: { uploadId }, data: { uploadedToHuaweiAt: new Date() } });
       });
-    });
-    if (!r.ok) failures.push({ step: "Screenshots", error: r.error! });
+      if (!r.ok) failures.push({ step: "Screenshots", error: r.error! });
+    }
   } else {
     await logEvent(uploadId, "warn", `[step:publish:screenshots:skip] Only ${upload.screenshots?.length ?? 0} screenshots (need 3+)`);
   }
@@ -404,52 +501,114 @@ export async function stepPublishToHuawei(uploadId: string) {
   const privacyPolicyUrl = template.privacyPolicy || process.env.PRIVACY_POLICY_URL || undefined;
 
   {
-    const r = await publishStep(uploadId, "publish:apk", `Upload ${isAab ? "AAB" : "APK"} to AppGallery`, 95, async () => {
-      await publishApk(
-        {
-          appId,
-          apkPath: upload.apkPath,
-          isAab,
-          submitForReview: false,
-          privacyPolicyUrl,
-          changelogPath: changelogPath ?? undefined,
-        },
-        { onLog },
-      );
-    });
-    if (!r.ok) {
-      // APK upload is critical — cannot continue without it.
-      failures.push({ step: "APK upload", error: r.error! });
-      const summary = failures.map((f) => `${f.step}: ${f.error}`).join("; ");
-      throw new Error(`Publish failed at APK upload. Failures: ${summary}`);
+    publishingState = await fetchPublishingState(appId);
+    if (versionAlreadyUploaded(publishingState.appInfo, upload)) {
+      await logSkip(uploadId, "publish:apk", `Huawei version ${publishingState.appInfo.versionNumber ?? ""} (${publishingState.appInfo.versionCode ?? "unknown code"}) matches this upload`);
+    } else {
+      const r = await publishStep(uploadId, "publish:apk", `Upload ${isAab ? "AAB" : "APK"} to AppGallery`, 95, async () => {
+        // Re-read immediately before the irreversible binary upload.
+        const latest = await fetchPublishingState(appId);
+        if (versionAlreadyUploaded(latest.appInfo, upload)) {
+          await logSkip(uploadId, "publish:apk", "matching binary appeared before upload");
+          publishingState = latest;
+          return;
+        }
+        await publishApk(
+          { appId, apkPath: upload.apkPath, isAab, submitForReview: false, privacyPolicyUrl, changelogPath: changelogPath ?? undefined },
+          { onLog },
+        );
+        const after = await fetchPublishingState(appId);
+        if (!versionAlreadyUploaded(after.appInfo, upload)) {
+          throw new Error(`Huawei binary verification failed: expected versionCode=${upload.versionCode ?? "unknown"}, versionName=${upload.versionName ?? "unknown"}`);
+        }
+        publishingState = after;
+      });
+      if (!r.ok) {
+        failures.push({ step: "APK upload", error: r.error! });
+        const summary = failures.map((f) => `${f.step}: ${f.error}`).join("; ");
+        throw new Error(`Publish failed at APK upload. Failures: ${summary}`);
+      }
     }
   }
 
   // 6) Content rating (requires category, countries, and APK).
   //    Uses Playwright CDP to automate the console questionnaire before submit.
   if (template.autoContentRating) {
-    const r = await publishStep(uploadId, "publish:rating", "Auto-answer content rating via Playwright (all No)", 97, async () => {
-      await submitAgeRatingAllNo(appId, {
-        onLog: (line) => logEvent(uploadId, "info", `[age-rating] ${line}`),
+    publishingState = await fetchPublishingState(appId);
+    if (normalized(publishingState.appInfo.contentRate)) {
+      await logSkip(uploadId, "publish:rating", `content rating is ${publishingState.appInfo.contentRate}`);
+    } else {
+      const r = await publishStep(uploadId, "publish:rating", "Auto-answer content rating via Playwright (all No)", 97, async () => {
+        const latest = await fetchPublishingState(appId);
+        if (normalized(latest.appInfo.contentRate)) {
+          await logSkip(uploadId, "publish:rating", `content rating appeared before automation (${latest.appInfo.contentRate})`);
+          publishingState = latest;
+          return;
+        }
+        await submitAgeRatingAllNo(appId, { onLog: (line) => logEvent(uploadId, "info", `[age-rating] ${line}`) });
       });
-    });
-    if (!r.ok) {
-      failures.push({ step: "Content rating", error: r.error! });
-      throw new Error(`Publish failed before submit. Content rating was not completed: ${r.error}`);
+      if (!r.ok) {
+        failures.push({ step: "Content rating", error: r.error! });
+        throw new Error(`Publish failed before submit. Content rating was not completed: ${r.error}`);
+      }
+
+      await logEvent(uploadId, "info", "[step:publish:rating:propagate] waiting for contentRate to propagate to Huawei API");
+      let propagated = false;
+      const PROPAGATE_MAX_MS = 180_000;
+      const propagateStart = Date.now();
+      while (Date.now() - propagateStart < PROPAGATE_MAX_MS) {
+        const wait = Math.min(15_000, 5000 + (Date.now() - propagateStart));
+        await new Promise((res) => setTimeout(res, wait));
+        try {
+          const latest = await fetchPublishingState(appId);
+          if (normalized(latest.appInfo.contentRate)) {
+            publishingState = latest;
+            await logEvent(uploadId, "info", `[step:publish:rating:propagate:ok] API contentRate=${latest.appInfo.contentRate}`);
+            propagated = true;
+            break;
+          }
+          const state = await checkRatingPropagated(appId, { onLog: (line) => logEvent(uploadId, "info", `[age-rating:verify] ${line}`) });
+          if (state.propagated) {
+            await logEvent(uploadId, "info", `[step:publish:rating:propagate:ok] ${state.summary}`);
+            propagated = true;
+            break;
+          }
+        } catch (err) {
+          await logEvent(uploadId, "warn", `[step:publish:rating:propagate:err] ${(err as Error).message}; will retry`);
+        }
+      }
+      if (!propagated) throw new Error(`Content rating was submitted but could not be verified within ${PROPAGATE_MAX_MS / 1000}s`);
     }
   } else {
     await logEvent(uploadId, "info", "[step:publish:rating:skip] Auto content rating is disabled");
   }
 
-  // 7) Submit for review. Non-critical failures (metadata/assets) are surfaced
-  // but do not block submission after the hard gates above are complete.
+  // 7) Submit for review. Every preceding requested step is a hard gate: do
+  // not submit an incomplete listing after metadata or asset verification fails.
   if (autoSubmit) {
     if (failures.length > 0) {
       const summary = failures.map((f) => `${f.step}: ${f.error}`).join("; ");
-      await logEvent(uploadId, "warn", `Non-critical step(s) failed: ${summary}. Proceeding with submission anyway.`);
+      throw new Error(`Publish stopped before review submission because required steps failed: ${summary}`);
+    }
+    publishingState = await fetchPublishingState(appId);
+    if (huaweiAlreadySubmitted(publishingState.appInfo.releaseState)) {
+      await logSkip(uploadId, "publish:submit", `Huawei releaseState=${publishingState.appInfo.releaseState} is already submitted/non-draft`);
+      await setStatus(uploadId, { status: "SUBMITTED", currentStep: "submitted", progress: 100 });
+      return;
     }
     const r = await publishStep(uploadId, "publish:submit", "Submit for review", 99, async () => {
+      const latest = await fetchPublishingState(appId);
+      if (huaweiAlreadySubmitted(latest.appInfo.releaseState)) {
+        await logSkip(uploadId, "publish:submit", `Huawei releaseState=${latest.appInfo.releaseState} changed before submission`);
+        publishingState = latest;
+        return;
+      }
       await submitForReview(appId, { onLog });
+      const after = await fetchPublishingState(appId);
+      if (!huaweiAlreadySubmitted(after.appInfo.releaseState)) {
+        throw new Error(`Huawei submission could not be verified; releaseState=${after.appInfo.releaseState ?? "missing"}`);
+      }
+      publishingState = after;
     });
     if (r.ok) {
       await setStatus(uploadId, { status: "SUBMITTED", currentStep: "submitted", progress: 98 });

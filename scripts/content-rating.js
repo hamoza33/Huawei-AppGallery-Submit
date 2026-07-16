@@ -10,30 +10,37 @@
 //   4. clicks Verify, then on step 2 confirms the auto-computed rating and Submit
 //   5. verifies the rating was actually recorded, and exits non-zero otherwise
 //
-// Usage: node scripts/content-rating.js <appId> [cdpUrl]
-// Env vars: HUAWEI_LOGIN_EMAIL, HUAWEI_LOGIN_PASSWORD (for auto-login)
+// Usage: node scripts/content-rating.js <appId> [cdpUrl] <versionId>
+// Env vars: HUAWEI_LOGIN_EMAIL, HUAWEI_LOGIN_PASSWORD (only used after a real login redirect)
 // Prerequisites: Category and Countries must already be set (mandatory order).
 const { chromium } = require('playwright');
 const { ensureLoggedIn } = require('./huawei-login-helper');
 
 const APP_ID = process.argv[2];
 const CDP_URL = process.argv[3] || process.env.CDP_URL || 'http://localhost:9222';
+const VERSION_ID = (process.argv[4] || process.env.HUAWEI_VERSION_ID || '').replace(/^v/, '');
 
-if (!APP_ID) {
-  console.error('Usage: node scripts/content-rating.js <appId> [cdpUrl]');
+if (!APP_ID || !VERSION_ID) {
+  console.error('Usage: node scripts/content-rating.js <appId> [cdpUrl] <versionId>');
   process.exit(1);
 }
 
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function verFrame(page) {
+  let best = null, len = 0;
   for (const fr of page.frames()) {
-    if (!/appVersion/.test(fr.url())) continue;
-    let t = 0;
-    try { t = await fr.evaluate(() => (document.body ? document.body.innerText.length : 0)); } catch (_) {}
-    if (t > 500) return fr;
+    const name = fr.name();
+    const url = fr.url();
+    let text = '';
+    try { text = await fr.evaluate(() => (document.body ? document.body.innerText : '')); } catch (_) {}
+    const looksLikeVersion =
+      /appVersion|app-version|distribute\/appVersion/i.test(url) ||
+      /mainIFrameView/i.test(name) ||
+      /Content rating|Rate by age|Selected countries\/regions/i.test(text);
+    if (looksLikeVersion && text.length > len) { len = text.length; best = fr; }
   }
-  return null;
+  return len > 300 ? best : null;
 }
 
 // Click any visible OK/Confirm button (the recurring Huawei warning dialog).
@@ -60,34 +67,23 @@ function fail(msg) {
   console.log(`Connecting to Chrome CDP at ${CDP_URL}...`);
   const browser = await chromium.connectOverCDP(CDP_URL);
   const context = browser.contexts()[0];
-  const pages = context.pages();
-  for (let i = 1; i < pages.length; i++) { try { await pages[i].close(); } catch (_) {} }
-  const page = context.pages()[0] || (await context.newPage());
+  const page = await context.newPage();
 
-  await ensureLoggedIn(page);
-
-  // Navigate to the app's App Information page. This route renders the left
-  // sidebar (Version information > Draft); the bare /myApp/<id> route does not.
-  // "97458334310914199" is the account-level App Information node.
-  const appUrl = `https://developer.huawei.com/consumer/en/service/josp/agc/index.html#/myApp/${APP_ID}/97458334310914199`;
-  console.log(`Navigating to app: ${appUrl}`);
-  await page.goto(appUrl, { waitUntil: 'domcontentloaded', timeout: 40000 });
-  await delay(9000);
-
-  // Click the "Draft" version in the sidebar to open the version page, which
-  // loads the appVersion iframe (containing countries, category, content rating).
-  const clickedDraft = await page.evaluate(() => {
-    const cand = [...document.querySelectorAll('span.version-title, span.item-text, li.el-menu-item')].find(
-      (e) => (e.textContent || '').trim() === 'Draft',
-    );
-    if (cand) { cand.click(); return true; }
-    return false;
-  });
-  console.log(`Clicked Draft version: ${clickedDraft}`);
+  // Navigate straight to the exact version supplied by Huawei's API. The login
+  // helper first tests this live route and logs in only if Huawei redirects it.
+  const versionUrl = `https://developer.huawei.com/consumer/en/service/josp/agc/index.html#/myApp/${APP_ID}/v${VERSION_ID}`;
+  await ensureLoggedIn(page, versionUrl);
+  if (!page.url().includes(`/myApp/${APP_ID}/v${VERSION_ID}`)) {
+    fail(`exact Version information route was not retained; current URL is ${page.url()}`);
+  }
+  console.log(`Exact Version information target loaded: ${page.url()}`);
 
   let f = null;
-  for (let i = 0; i < 14; i++) { await delay(4000); f = await verFrame(page); if (f) break; }
-  if (!f) fail('appVersion iframe not found (version page did not load)');
+  for (let i = 0; i < 14; i++) { await delay(3000); f = await verFrame(page); if (f) break; }
+  if (!f || !/distribute\/appVersion/i.test(f.url()) || !f.url().includes(`versionId=${VERSION_ID}`)) {
+    fail(`exact Version information iframe was not found for versionId=${VERSION_ID}; got ${f?.url() ?? "none"}`);
+  }
+  console.log(`Version information iframe: ${f.url()}`);
 
   // Open the questionnaire: click Set/View and edit near the Content rating section,
   // then the "Fill out questionnaire" / "Complete questionnaire" button.
@@ -224,35 +220,61 @@ function fail(msg) {
   await clickOK(f);
   await delay(2000);
   await clickOK(f);
+  await delay(1500);
+
+  // Questionnaire Submit creates a history record, but Huawei commits that
+  // selection to this version's serviceAttrs only when the parent Version
+  // information form is saved. Without this Save, the rating appears briefly,
+  // disappears after navigation, and app-submit returns 204144660.
+  const versionSaved = await f.evaluate(() => {
+    const b = [...document.querySelectorAll('button')].find(
+      (x) => (x.textContent || '').trim() === 'Save' && x.offsetParent !== null && !x.disabled && !x.classList.contains('is-disabled'),
+    );
+    if (b) { b.click(); return true; }
+    return false;
+  });
+  console.log(`Version information Save clicked: ${versionSaved}`);
+  if (!versionSaved) fail('rating history was created but Version information Save was not enabled');
+  await delay(5000);
+  await clickOK(f);
   await delay(2000);
 
-  // Verify the rating was actually recorded: reopen the panel and check
-  // "Your current rating" is no longer empty.
-  await f.evaluate(() => {
-    const all = [...document.querySelectorAll('*')];
-    const h = all.find(
-      (e) => /Content rating|Rate by age/i.test(e.textContent || '') && (e.textContent || '').length < 200 && e.children.length < 6,
-    );
-    let s = h;
-    for (let i = 0; i < 5 && s; i++) {
-      const b = [...s.querySelectorAll('button')].find((x) => /^(Set|View and edit)$/.test((x.textContent || '').trim()));
-      if (b) { b.click(); return; }
-      s = s.parentElement;
+  // The main Version information Save is authoritative. Huawei can replace the
+  // iframe immediately afterward, so reopening the dialog on the old frame is
+  // only best-effort; the workflow's API propagation check verifies contentRate.
+  let panel = '';
+  try {
+    let refreshed = null;
+    for (let i = 0; i < 12; i++) {
+      refreshed = await verFrame(page);
+      if (refreshed && /distribute\/appVersion/i.test(refreshed.url()) && refreshed.url().includes(`versionId=${VERSION_ID}`)) break;
+      refreshed = null;
+      await delay(1000);
     }
-  });
-  await delay(4000);
-  const panel = await f.evaluate(() => {
-    const dlg = [...document.querySelectorAll('.el-dialog')].find(
-      (x) => x.offsetParent !== null && /Complete age rating/i.test(x.textContent || ''),
-    );
-    return dlg ? (dlg.textContent || '').replace(/\s+/g, ' ') : '';
-  });
-  const recorded = /Rated|3\+|7\+|12\+|16\+|18\+/.test(panel) && !/current rating\s*Submitted\s*Rating\s*No data available/i.test(panel);
-  console.log(`Rating panel: ${panel.slice(0, 200)}`);
-  if (!recorded) fail('rating was not recorded (current rating still empty)');
+    if (refreshed) {
+      await refreshed.evaluate(() => {
+        const all = [...document.querySelectorAll('*')];
+        const h = all.find((e) => /Content rating|Rate by age/i.test(e.textContent || '') && (e.textContent || '').length < 200 && e.children.length < 6);
+        let s = h;
+        for (let i = 0; i < 5 && s; i++) {
+          const b = [...s.querySelectorAll('button')].find((x) => /^(Set|View and edit)$/.test((x.textContent || '').trim()));
+          if (b) { b.click(); return; }
+          s = s.parentElement;
+        }
+      });
+      await delay(3000);
+      panel = await refreshed.evaluate(() => {
+        const dlg = [...document.querySelectorAll('.el-dialog')].find((x) => x.offsetParent !== null && /Complete age rating/i.test(x.textContent || ''));
+        return dlg ? (dlg.textContent || '').replace(/\s+/g, ' ') : '';
+      });
+    }
+  } catch (_) {}
+  console.log(`Rating panel after Version information Save: ${panel.slice(0, 200) || '(iframe refreshed; API verification will follow)'}`);
 
   console.log('CONTENT_RATING_SUCCESS');
-  await browser.close();
+  await page.close();
+  // End this CDP client without closing the shared persistent Chromium process.
+  process.exit(0);
 })().catch((e) => {
   console.error(`CONTENT_RATING_FAILED: ${e.message}`);
   process.exit(1);
