@@ -376,20 +376,28 @@ async function importAdsApp(page: Page, resultId: string, verified: VerifiedAgcA
   await page.goto(ADS_ADD_APP_URL, { waitUntil: "domcontentloaded", timeout: 40_000 });
   await delay(3000);
 
-  const appInput = page.locator("input.el-select__input").nth(2);
-  await appInput.waitFor({ state: "visible", timeout: 20_000 });
+  const appInput = page.locator("input.el-select__input:not([readonly]):visible");
+  const inputCount = await appInput.count();
+  if (inputCount !== 1) throw new Error(`Publisher Add app expected one filterable App name input, found ${inputCount}.`);
   await appInput.click();
   await appInput.fill(verified.projectName);
   await delay(5500);
-  const exactOption = page.locator(".el-select-dropdown__item").filter({ hasText: new RegExp(`^${verified.projectName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\(APK\\)${verified.agcAppId}$`) });
+  // The import form labels options as exact app-name(package), unlike the
+  // ad-unit wizard which labels them app-name(APK)App-ID.
+  const expectedLabel = `${verified.projectName}(${verified.packageName})`;
+  const exactOption = page.locator(".el-select-dropdown__item:visible").filter({ hasText: new RegExp(`^${expectedLabel.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`) });
   const optionCount = await exactOption.count();
   if (optionCount !== 1) {
     await screenshot(page, resultId, "ads-import-exact-option-missing");
-    const options = await page.locator(".el-select-dropdown__item").allTextContents().catch(() => []);
-    throw new Error(`Publisher Center Add app exact selector did not expose ${verified.projectName}(APK)${verified.agcAppId} after wait; count=${optionCount}; options=${options.slice(0, 20).join(" | ")}`);
+    const options = await page.locator(".el-select-dropdown__item:visible").allTextContents().catch(() => []);
+    throw new Error(`Publisher Center Add app exact selector did not expose ${expectedLabel} after 5.5s; count=${optionCount}; options=${options.slice(0, 20).join(" | ")}`);
   }
   await exactOption.click();
   await delay(800);
+  const selectedBody = await page.locator("body").innerText();
+  if (!selectedBody.includes(verified.packageName) || !selectedBody.includes(verified.agcAppId)) {
+    throw new Error(`Publisher Add app selection did not independently show package ${verified.packageName} and App ID ${verified.agcAppId}.`);
+  }
 
   const fingerprintSelectors = [
     "input[placeholder*='SHA-256' i]",
