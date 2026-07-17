@@ -325,19 +325,27 @@ async function createAgcProjectAndApp(page: Page, resultId: string, packageName:
   });
   const appForm = await bestFrame(page, ["Package name", "Default language", "App name"], 45_000);
 
-  const appNameFilled = await fillFirst(appForm, ['input[placeholder^="Select a name"]', 'input[placeholder*="app name" i]'], projectName);
-  if (!appNameFilled) throw new Error("Could not fill exact AGC app-name field.");
-  const packageFilled = await fillFirst(appForm, ['input[placeholder="Enter 4 to 64 characters."]', 'input[placeholder*="package" i]'], packageName);
-  if (!packageFilled) throw new Error("Could not fill AGC package-name field.");
+  const appName = appForm.locator('input[placeholder^="Select a name"]:visible');
+  if (await appName.count() !== 1) throw new Error(`Expected one visible AGC app-name input, found ${await appName.count()}.`);
+  await appName.click();
+  await appName.press(process.platform === "darwin" ? "Meta+A" : "Control+A");
+  await appName.pressSequentially(projectName, { delay: 25 });
+  await delay(400);
+  if (await appName.inputValue() !== projectName) throw new Error("AGC app-name field did not retain the exact project-derived name.");
 
-  const category = appForm.locator('input[placeholder="Select an app category."]:visible');
-  if (await category.count() !== 1) throw new Error(`Expected one visible AGC app-category dropdown, found ${await category.count()}.`);
+  const packageField = appForm.locator('input[placeholder="Enter 4 to 64 characters."]:visible');
+  if (await packageField.count() !== 1) throw new Error(`Expected one visible AGC package-name field, found ${await packageField.count()}.`);
+  await packageField.fill(packageName);
+  if (await packageField.inputValue() !== packageName) throw new Error("AGC package-name field did not retain the exact package.");
+
+  const category = appForm.locator("#PubProAppSortCombo");
+  if (await category.count() !== 1) throw new Error(`Expected exact #PubProAppSortCombo, found ${await category.count()}.`);
   await category.click();
   await delay(500);
   await clickExactVisibleTextAcrossFrames(page, "Game");
 
-  const language = appForm.locator('input[placeholder="Select a language."]:visible');
-  if (await language.count() !== 1) throw new Error(`Expected one visible AGC language dropdown, found ${await language.count()}.`);
+  const language = appForm.locator("#PubProDefaultLanguagetCombo");
+  if (await language.count() !== 1) throw new Error(`Expected exact #PubProDefaultLanguagetCombo, found ${await language.count()}.`);
   await language.click();
   await delay(500);
   await clickExactVisibleTextAcrossFrames(page, "English (US)");
