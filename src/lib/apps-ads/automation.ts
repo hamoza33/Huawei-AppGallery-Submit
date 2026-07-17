@@ -539,11 +539,14 @@ async function verifyAdInListOrUi(page: Page, id: string, name: string, type: Ad
 async function createAdUnit(page: Page, resultId: string, verified: VerifiedAgcApp, adsApp: VerifiedAdsApp, type: AdUnitType, settings: AppsAdsSettings): Promise<string> {
   const stableName = `${verified.projectName} ${type}`;
   await updateResult(resultId, { step: `Creating ${type} ad unit` });
-  await page.goto(ADS_AD_UNIT_SELECT_URL, { waitUntil: "domcontentloaded", timeout: 40_000 });
+  await page.goto(`${ADS_AD_UNIT_SELECT_URL}?siteId=${encodeURIComponent(adsApp.siteId)}&mediaType=1`, { waitUntil: "domcontentloaded", timeout: 40_000 });
   await delay(2500);
-  await pickAdsAppInWizard(page, verified);
+  const selectedLabel = `${verified.projectName}(APK)${verified.agcAppId}`;
+  const body = await page.locator("body").innerText().catch(() => "");
+  if (!body.includes(selectedLabel)) await pickAdsAppInWizard(page, verified);
 
   const card = page.locator(".ad-type-title").filter({ hasText: new RegExp(`^${type}$`) });
+  await card.waitFor({ state: "visible", timeout: 20_000 });
   const cardCount = await card.count();
   if (cardCount !== 1) throw new Error(`Expected one ${type} ad-format card, found ${cardCount}.`);
   await card.click();
