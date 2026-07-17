@@ -16,7 +16,7 @@ interface SettingsView {
 }
 
 const PROMPT_META: Array<{ kind: PromptKind; label: string; help: string; rows: number }> = [
-  { kind: "description", label: "Full description prompt", help: "Controls the 5,000–6,000 character Huawei AppGallery description, leaving translation headroom below Huawei's 8,000-character maximum.", rows: 10 },
+  { kind: "description", label: "Full description prompt", help: "Controls the 4,500–5,500 character Huawei AppGallery description, leaving translation headroom below Huawei's 8,000-character maximum.", rows: 10 },
   { kind: "shortDescription", label: "Short description prompt", help: "Controls the store summary. The generated result is still validated at 80 characters maximum.", rows: 6 },
   { kind: "screenshots", label: "Screenshots prompt", help: "Used for each of the four images. The first image anchors character identity; later images preserve that face while changing concept, activity, outfit, pose, background, and composition.", rows: 10 },
 ];
