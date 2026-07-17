@@ -10,7 +10,7 @@ type Result = {
 };
 type Run = { id: string; mode: Mode; packages: string[]; status: string; errorMessage?: string | null; createdAt: string; results: Result[] };
 
-type Settings = { fingerprint: string; texts: Record<(typeof AD_TYPES)[number], string> };
+type Settings = { fingerprint: string; texts: Record<(typeof AD_TYPES)[number], string>; rewardItem: string; rewardQuantity: string };
 
 export function AppsAdsCreator({ initialRuns }: { initialRuns: Run[] }) {
   const [packages, setPackages] = useState("");
@@ -65,6 +65,18 @@ export function AppsAdsCreator({ initialRuns }: { initialRuns: Run[] }) {
     finally { setSavingSettings(false); }
   }
 
+  async function retryRun(runId: string) {
+    setBusy(true); setError(null); setStatus(null);
+    try {
+      const res = await fetch(`/api/apps-ads/runs/${runId}/retry`, { method: "POST" });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Failed to retry run");
+      setRuns((old) => old.map((r) => (r.id === runId ? data.run : r)));
+      setStatus("Run reset to queued. Existing IDs are preserved and will be reused.");
+    } catch (e) { setError(e instanceof Error ? e.message : "Failed to retry run"); }
+    finally { setBusy(false); }
+  }
+
   return (
     <div className="space-y-8">
       <section className="card">
@@ -86,6 +98,10 @@ export function AppsAdsCreator({ initialRuns }: { initialRuns: Run[] }) {
         {!settings ? <p className="text-sm text-neutral-500">Loading settings…</p> : <div className="space-y-4">
           <div><label className="label">SHA-256 fingerprint</label><input className="input font-mono text-xs" value={settings.fingerprint} onChange={(e) => setSettings({ ...settings, fingerprint: e.target.value })} /></div>
           <div className="grid gap-4 sm:grid-cols-2">
+            <div><label className="label">Reward item</label><input className="input text-sm" value={settings.rewardItem} onChange={(e) => setSettings({ ...settings, rewardItem: e.target.value })} /></div>
+            <div><label className="label">Reward quantity</label><input className="input text-sm" value={settings.rewardQuantity} onChange={(e) => setSettings({ ...settings, rewardQuantity: e.target.value })} /></div>
+          </div>
+          <div className="grid gap-4 sm:grid-cols-2">
             {AD_TYPES.map((type) => <div key={type}><label className="label">{type} mandatory text</label><textarea className="input min-h-24 text-sm" value={settings.texts[type]} onChange={(e) => setSettings({ ...settings, texts: { ...settings.texts, [type]: e.target.value } })} /></div>)}
           </div>
           <button disabled={savingSettings} onClick={saveSettings} className="btn btn-secondary disabled:opacity-50">{savingSettings ? "Saving…" : "Save Apps and Ads settings"}</button>
@@ -97,7 +113,7 @@ export function AppsAdsCreator({ initialRuns }: { initialRuns: Run[] }) {
 
       <section className="card">
         <div className="mb-4 flex items-center justify-between"><h2 className="text-lg font-semibold">Recent Apps and Ads runs</h2><button className="btn btn-secondary text-xs" onClick={refreshRuns}>Refresh</button></div>
-        {runs.length === 0 ? <p className="text-sm text-neutral-500">No runs yet.</p> : <div className="space-y-4">{runs.map((run) => <RunCard key={run.id} run={run} />)}</div>}
+        {runs.length === 0 ? <p className="text-sm text-neutral-500">No runs yet.</p> : <div className="space-y-4">{runs.map((run) => <RunCard key={run.id} run={run} onRetry={retryRun} retryBusy={busy} />)}</div>}
       </section>
     </div>
   );
@@ -107,6 +123,7 @@ function ModeButton({ mode, value, label, onClick }: { mode: Mode; value: Mode; 
   return <button type="button" onClick={() => onClick(value)} className={`rounded-lg border px-4 py-3 text-left text-sm ${mode === value ? "border-brand bg-brand/10 text-brand" : "border-neutral-200 bg-white hover:border-brand"}`}>{label}</button>;
 }
 
-function RunCard({ run }: { run: Run }) {
-  return <div className="rounded-lg border border-neutral-200 p-4"><div className="mb-3 flex flex-wrap items-center gap-2"><span className="font-mono text-xs text-neutral-500">{run.id}</span><span className="rounded-full bg-neutral-100 px-2 py-0.5 text-xs">{run.mode}</span><span className="rounded-full bg-neutral-100 px-2 py-0.5 text-xs">{run.status}</span>{run.errorMessage && <span className="text-xs text-red-600">{run.errorMessage}</span>}</div><div className="overflow-x-auto"><table className="w-full text-sm"><thead className="text-left text-neutral-500"><tr><th className="py-2">Package</th><th className="py-2">Project/App</th><th className="py-2">Status</th><th className="py-2">Step</th><th className="py-2">Ad IDs</th></tr></thead><tbody>{run.results.map((r) => <tr key={r.id} className="border-t"><td className="py-2 font-mono text-xs">{r.packageName}</td><td className="py-2">{r.projectName}<div className="font-mono text-xs text-neutral-400">{r.agcAppId || ""}</div></td><td className="py-2">{r.status}{r.errorMessage && <div className="max-w-sm text-xs text-red-600">{r.errorMessage}</div>}</td><td className="py-2 text-xs text-neutral-500">{r.step || "—"}</td><td className="py-2">{r.adUnitIds ? <pre className="max-w-sm whitespace-pre-wrap rounded bg-neutral-50 p-2 text-xs">{JSON.stringify(r.adUnitIds, null, 2)}</pre> : "—"}</td></tr>)}</tbody></table></div></div>;
+function RunCard({ run, onRetry, retryBusy }: { run: Run; onRetry: (id: string) => void; retryBusy: boolean }) {
+  const canRetry = ["FAILED", "PARTIAL"].includes(run.status);
+  return <div className="rounded-lg border border-neutral-200 p-4"><div className="mb-3 flex flex-wrap items-center gap-2"><span className="font-mono text-xs text-neutral-500">{run.id}</span><span className="rounded-full bg-neutral-100 px-2 py-0.5 text-xs">{run.mode}</span><span className="rounded-full bg-neutral-100 px-2 py-0.5 text-xs">{run.status}</span>{run.errorMessage && <span className="text-xs text-red-600">{run.errorMessage}</span>}{canRetry && <button className="btn btn-secondary text-xs" disabled={retryBusy} onClick={() => onRetry(run.id)}>Retry failed</button>}</div><div className="overflow-x-auto"><table className="w-full text-sm"><thead className="text-left text-neutral-500"><tr><th className="py-2">Package</th><th className="py-2">Project/App</th><th className="py-2">Status</th><th className="py-2">Step</th><th className="py-2">Ad IDs</th></tr></thead><tbody>{run.results.map((r) => <tr key={r.id} className="border-t"><td className="py-2 font-mono text-xs">{r.packageName}</td><td className="py-2">{r.projectName}<div className="font-mono text-xs text-neutral-400">{r.agcAppId || ""}</div></td><td className="py-2">{r.status}{r.errorMessage && <div className="max-w-sm text-xs text-red-600">{r.errorMessage}</div>}</td><td className="py-2 text-xs text-neutral-500">{r.step || "—"}</td><td className="py-2">{r.adUnitIds ? <pre className="max-w-sm whitespace-pre-wrap rounded bg-neutral-50 p-2 text-xs">{JSON.stringify(r.adUnitIds, null, 2)}</pre> : "—"}</td></tr>)}</tbody></table></div></div>;
 }

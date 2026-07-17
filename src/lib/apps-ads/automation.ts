@@ -1,3 +1,4 @@
+import fs from "fs/promises";
 import path from "path";
 import { createRequire } from "module";
 import { chromium, type Browser, type BrowserContext, type Frame, type Page } from "playwright";
@@ -12,148 +13,248 @@ const { ensureLoggedIn } = require(path.join(process.cwd(), "scripts/huawei-logi
 };
 
 const AGC_PROJECTS_URL = "https://developer.huawei.com/consumer/en/service/josp/agc/index.html#/myProject";
-const ADS_APPS_URL = "https://developer.huawei.com/consumer/en/service/ads/publisher/html/index.html?lang=en#/navigat/appManagement";
-const ADS_AD_UNIT_SELECT_URL = "https://developer.huawei.com/consumer/en/service/ads/publisher/html/index.html?lang=en#/navigat/adUnitSelect";
-const ADS_AD_UNIT_LIST_URL = "https://developer.huawei.com/consumer/en/service/ads/publisher/html/index.html?lang=en#/navigat/adUnitList";
+const ADS_BASE_URL = "https://developer.huawei.com/consumer/en/service/ads/publisher/html/index.html?lang=en";
+const ADS_APPS_URL = `${ADS_BASE_URL}#/navigat/appManagement`;
+const ADS_ADD_APP_URL = `${ADS_BASE_URL}#/navigat/appManagementAdd`;
+const ADS_AD_UNIT_SELECT_URL = `${ADS_BASE_URL}#/navigat/adUnitSelect`;
+const ADS_AD_UNIT_LIST_URL = `${ADS_BASE_URL}#/navigat/adUnitList`;
+const ADS_API_BASE = "https://svc-dra.developer.huawei.com/svc/ads-ssp/ssp";
 const CDP_URL = process.env.CDP_URL || "http://localhost:9222";
 const AD_ID_RE = /^[a-z0-9]{6,32}$/;
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 type AppsAdsMode = "APP_ONLY" | "ADS_ONLY" | "BOTH";
+type JsonObject = Record<string, unknown>;
 
 interface VerifiedAgcApp {
   packageName: string;
   projectName: string;
   agcAppId: string;
+  projectId?: string;
   source: "existing" | "created";
 }
 
 interface VerifiedAdsApp {
   label: string;
-  siteId: string | null;
+  siteId: string;
+  media: JsonObject;
+  source: "existing" | "imported";
+}
+
+function safeJson(value: unknown) {
+  try { return JSON.stringify(value); } catch { return String(value); }
 }
 
 async function updateResult(id: string, data: Parameters<typeof prisma.appsAdsResult.update>[0]["data"]) {
   await prisma.appsAdsResult.update({ where: { id }, data });
 }
 
+async function readExistingAdIds(resultId: string): Promise<Partial<Record<AdUnitType, string>>> {
+  const row = await prisma.appsAdsResult.findUnique({ where: { id: resultId }, select: { adUnitIds: true } });
+  const json = row?.adUnitIds;
+  if (!json || typeof json !== "object" || Array.isArray(json)) return {};
+  const out: Partial<Record<AdUnitType, string>> = {};
+  for (const type of AD_UNIT_TYPES) {
+    const value = (json as Record<string, unknown>)[type];
+    if (typeof value === "string" && AD_ID_RE.test(value)) out[type] = value;
+  }
+  return out;
+}
+
+async function persistAdId(resultId: string, type: AdUnitType, id: string) {
+  const ids = await readExistingAdIds(resultId);
+  ids[type] = id;
+  await updateResult(resultId, { adUnitIds: ids });
+}
+
 async function frameText(scope: Page | Frame) {
   return scope.evaluate(() => document.body?.innerText || "").catch(() => "");
 }
 
-async function bestFrame(page: Page, needles: string[]): Promise<Page | Frame> {
-  for (let i = 0; i < 20; i++) {
+async function bestFrame(page: Page, needles: string[], timeoutMs = 45_000): Promise<Page | Frame> {
+  const end = Date.now() + timeoutMs;
+  while (Date.now() < end) {
     for (const frame of [page.mainFrame(), ...page.frames()]) {
       const text = await frameText(frame);
       if (needles.some((needle) => text.includes(needle))) return frame;
     }
-    await delay(1000);
+    await delay(750);
   }
-  throw new Error(`Huawei page did not expose expected text: ${needles.join(" / ")}`);
+  throw new Error(`Huawei page did not expose expected text: ${needles.join(" / ")}; url=${page.url()}`);
 }
 
-function regexPayload(text: RegExp | string) {
-  return typeof text === "string" ? { pattern: text, flags: "", exact: true } : { pattern: text.source, flags: text.flags, exact: false };
+async function screenshot(page: Page, resultId: string, label: string) {
+  const dir = path.join(process.cwd(), "tmp", "apps-ads-diagnostics");
+  await fs.mkdir(dir, { recursive: true }).catch(() => undefined);
+  const safe = label.replace(/[^a-z0-9_-]+/gi, "-").slice(0, 80);
+  const file = path.join(dir, `${resultId}-${Date.now()}-${safe}.png`);
+  await page.screenshot({ path: file, fullPage: true, timeout: 8000 }).catch(() => undefined);
+  await updateResult(resultId, { step: `Diagnostic screenshot: ${file}` }).catch(() => undefined);
 }
 
-async function clickControl(scope: Page | Frame, text: RegExp | string) {
-  const found = await scope.evaluate(({ pattern, flags, exact }) => {
-    const re = exact ? null : new RegExp(pattern, flags);
-    const visible = (el: Element) => {
-      const r = el.getBoundingClientRect();
-      const s = getComputedStyle(el);
-      return r.width > 0 && r.height > 0 && s.display !== "none" && s.visibility !== "hidden";
-    };
-    const candidates = [...document.querySelectorAll("button,a,[role='button'],li[role='option'],.el-select-dropdown__item")];
-    const matches = candidates.filter((node) => {
-      if (!visible(node)) return false;
-      const t = (node.textContent || "").trim().replace(/\s+/g, " ");
-      return exact ? t === pattern : Boolean(re?.test(t));
-    });
-    if (matches.length !== 1) return { ok: false, count: matches.length };
-    (matches[0] as HTMLElement).click();
-    return { ok: true, count: 1 };
-  }, regexPayload(text)).catch(() => ({ ok: false, count: 0 }));
-  if (!found.ok) throw new Error(`Expected exactly one visible clickable control for ${text.toString()}, found ${found.count}.`);
-  await delay(1200);
-}
-
-async function fillByLabel(scope: Page | Frame, label: RegExp | string, value: string) {
-  const ok = await scope.evaluate(({ pattern, flags, exact, value }) => {
-    const re = exact ? null : new RegExp(pattern, flags);
-    const visible = (el: Element) => {
-      const r = el.getBoundingClientRect();
-      const s = getComputedStyle(el);
-      return r.width > 0 && r.height > 0 && s.display !== "none" && s.visibility !== "hidden";
-    };
-    const match = (txt: string) => exact ? txt.trim() === pattern : Boolean(re?.test(txt));
-    const inputs = [...document.querySelectorAll("input,textarea")].filter((el) => visible(el)) as Array<HTMLInputElement | HTMLTextAreaElement>;
-    let input = inputs.find((el) => match(el.placeholder || "") || match(el.getAttribute("aria-label") || "") || match(el.name || ""));
-    if (!input) {
-      const labels = [...document.querySelectorAll("label,.el-form-item__label,.hwc-form-label")].filter((el) => visible(el) && match(el.textContent || ""));
-      for (const lab of labels) {
-        const root = lab.closest(".el-form-item,.form-item,.hwc-form-item") || lab.parentElement;
-        const box = root?.querySelector("input,textarea") as HTMLInputElement | HTMLTextAreaElement | null;
-        if (box && visible(box)) { input = box; break; }
-      }
+async function fillFirst(scope: Page | Frame, selectors: string[], value: string) {
+  for (const selector of selectors) {
+    const locator = scope.locator(selector).first();
+    if (await locator.count().catch(() => 0)) {
+      await locator.fill(value).catch(async () => {
+        await locator.evaluate((el, v) => {
+          const input = el as HTMLInputElement | HTMLTextAreaElement;
+          input.focus(); input.value = String(v);
+          input.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: String(v) }));
+          input.dispatchEvent(new Event("change", { bubbles: true }));
+        }, value);
+      });
+      await delay(400);
+      return true;
     }
-    if (!input) return false;
-    input.focus();
-    input.value = value;
-    input.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: value }));
-    input.dispatchEvent(new Event("change", { bubbles: true }));
-    return true;
-  }, { ...regexPayload(label), value }).catch(() => false);
-  if (!ok) throw new Error(`Could not fill visible field for label ${label.toString()}.`);
-  await delay(500);
+  }
+  return false;
 }
 
-async function selectDropdown(scope: Page | Frame, label: RegExp | string, option: string) {
-  const opened = await scope.evaluate(({ pattern, flags, exact }) => {
-    const re = exact ? null : new RegExp(pattern, flags);
+async function clickUniqueText(scope: Page | Frame, text: string | RegExp, role: "button" | "option" | "any" = "any") {
+  const source = typeof text === "string" ? `^${text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$` : text.source;
+  const flags = typeof text === "string" ? "i" : text.flags.includes("i") ? text.flags : `${text.flags}i`;
+  const result = await scope.evaluate(({ source, flags, role }) => {
+    const re = new RegExp(source, flags);
     const visible = (el: Element) => {
-      const r = el.getBoundingClientRect();
-      const s = getComputedStyle(el);
+      const r = el.getBoundingClientRect(); const s = getComputedStyle(el);
       return r.width > 0 && r.height > 0 && s.display !== "none" && s.visibility !== "hidden";
     };
-    const match = (txt: string) => exact ? txt.trim() === pattern : Boolean(re?.test(txt));
-    const labels = [...document.querySelectorAll("label,.el-form-item__label,.hwc-form-label")].filter((el) => visible(el) && match(el.textContent || ""));
-    if (labels.length !== 1) return { ok: false, count: labels.length };
-    const root = labels[0].closest(".el-form-item,.form-item,.hwc-form-item") || labels[0].parentElement;
-    const trigger = root?.querySelector("input[readonly],input,.el-select,.hwc-select,select") as HTMLElement | null;
-    if (!trigger || !visible(trigger)) return { ok: false, count: 0 };
-    trigger.click();
-    return { ok: true, count: 1 };
-  }, regexPayload(label)).catch(() => ({ ok: false, count: 0 }));
-  if (!opened.ok) throw new Error(`Could not open unique dropdown for ${label.toString()} (found ${opened.count}).`);
+    const selector = role === "button" ? "button,a,[role=button]" : role === "option" ? ".el-select-dropdown__item,li[role=option],div[role=option]" : "button,a,[role=button],.el-select-dropdown__item,li[role=option],div[role=option],label";
+    const items = [...document.querySelectorAll(selector)].filter(visible).filter((el) => re.test((el.textContent || "").trim().replace(/\s+/g, " ")));
+    if (items.length !== 1) return { ok: false, count: items.length, labels: items.slice(0, 20).map((el) => (el.textContent || "").trim().replace(/\s+/g, " ")) };
+    (items[0] as HTMLElement).click();
+    return { ok: true, count: 1, labels: [] };
+  }, { source, flags, role });
+  if (!result.ok) throw new Error(`Expected one ${role} ${text.toString()}, found ${result.count}: ${result.labels.join(" | ")}`);
   await delay(800);
-  await clickControl(scope, option).catch(async () => clickControl(scope, new RegExp(`^${option.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "i")));
 }
 
-async function findExistingProject(scope: Page | Frame, projectName: string): Promise<boolean> {
-  const found = await scope.evaluate((name) => {
+async function selectElementOption(scope: Page | Frame, triggerSelector: string, optionText: string | RegExp, filter?: string, waitAfterFilterMs = 800) {
+  const trigger = scope.locator(triggerSelector).first();
+  await trigger.waitFor({ state: "visible", timeout: 20_000 });
+  await trigger.click();
+  if (filter !== undefined) {
+    await trigger.fill(filter).catch(() => undefined);
+    await delay(waitAfterFilterMs);
+  } else {
+    await delay(600);
+  }
+  await clickUniqueText(scope, optionText, "option");
+}
+
+function normalizeRows(json: unknown): JsonObject[] {
+  if (!json || typeof json !== "object") return [];
+  const root = json as JsonObject;
+  const data = root.data;
+  const candidates = [
+    data,
+    data && typeof data === "object" ? (data as JsonObject).list : undefined,
+    data && typeof data === "object" ? (data as JsonObject).records : undefined,
+    data && typeof data === "object" ? (data as JsonObject).data : undefined,
+  ];
+  for (const item of candidates) if (Array.isArray(item)) return item.filter((x): x is JsonObject => x && typeof x === "object" && !Array.isArray(x));
+  return [];
+}
+
+async function agcApi(page: Page, url: string, init?: JsonObject) {
+  return page.evaluate(async ({ url, init }) => {
+    const res = await fetch(url, { credentials: "include", ...(init as RequestInit | undefined) });
+    const text = await res.text().catch(() => "");
+    let json: unknown = null;
+    try { json = text ? JSON.parse(text) : null; } catch { json = null; }
+    return { status: res.status, json, text };
+  }, { url, init });
+}
+
+async function verifyAgcAppRemote(page: Page, packageName: string, projectName: string, projectId?: string) {
+  const url = `https://agc-drcn.developer.huawei.com/agc/edge/cds/app-distirbution/v2/all/app/list?nameFuzzyQuery=${encodeURIComponent(packageName)}&fromRecCount=1&maxReqCount=10&orderBy=1&packageType=1,2,3,4`;
+  const res = await agcApi(page, url);
+  const rows = normalizeRows(res.json);
+  const matches = rows.filter((row) => rowString(row).includes(packageName.toLowerCase()) && rowString(row).includes(projectName.toLowerCase()));
+  if (matches.length > 1) throw new Error(`AGC app list has ${matches.length} exact package matches for ${packageName}; refusing ambiguous verification.`);
+  const appId = matches.length === 1 ? String(matches[0].appId || matches[0].id || matches[0].clientId || "") : "";
+  const resolved = appId || await resolveAppId(packageName);
+  if (!resolved) throw new Error(`No verified Huawei AGC app found for package ${packageName}. App-list status=${res.status}; body=${safeJson(res.json).slice(0, 800)}`);
+  return { agcAppId: resolved, projectId };
+}
+
+async function adsApi(page: Page, route: string, body: JsonObject) {
+  return page.evaluate(async ({ url, body }) => {
+    const res = await fetch(url, { method: "POST", credentials: "include", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    return { status: res.status, json: await res.json().catch(() => null) };
+  }, { url: `${ADS_API_BASE}${route}`, body });
+}
+
+function rowString(row: JsonObject) {
+  return safeJson(row).toLowerCase();
+}
+
+function getSiteId(row: JsonObject): string | null {
+  for (const key of ["siteId", "mediaId", "id", "appId"]) {
+    const value = row[key];
+    if (typeof value === "string" && value) return value;
+    if (typeof value === "number") return String(value);
+  }
+  return null;
+}
+
+function getAdId(row: JsonObject): string | null {
+  for (const key of ["adid", "adId", "slotId", "id"]) {
+    const value = row[key];
+    if (typeof value === "string" && AD_ID_RE.test(value)) return value;
+  }
+  return null;
+}
+
+function getAdName(row: JsonObject): string {
+  for (const key of ["slotName", "name", "adName"]) {
+    const value = row[key];
+    if (typeof value === "string") return value;
+  }
+  return "";
+}
+
+function getAdType(row: JsonObject): string {
+  for (const key of ["adType", "adtype", "slotType"]) {
+    const value = row[key];
+    if (typeof value === "string" || typeof value === "number") return String(value);
+  }
+  return "";
+}
+
+const AD_TYPE_CODES: Record<AdUnitType, string> = { Splash: "1", Banner: "8", Native: "3", Interstitial: "2", Rewarded: "7", Roll: "60" };
+
+function rowMatchesAdType(row: JsonObject, type: AdUnitType) {
+  const value = getAdType(row).toLowerCase();
+  return value === type.toLowerCase() || value === AD_TYPE_CODES[type];
+}
+
+async function openExistingProjectByExactName(scope: Page | Frame, projectName: string): Promise<boolean> {
+  const clicked = await scope.evaluate((name) => {
     const visible = (el: Element) => {
-      const r = el.getBoundingClientRect();
-      const s = getComputedStyle(el);
+      const r = el.getBoundingClientRect(); const s = getComputedStyle(el);
       return r.width > 0 && r.height > 0 && s.display !== "none" && s.visibility !== "hidden";
     };
-    const matches = [...document.querySelectorAll("a,button,[role='button'],tr,.project-card,.project-item")].filter((el) => visible(el) && (el.textContent || "").trim().includes(name));
-    if (matches.length === 0) return false;
-    const clickable = matches.find((el) => ["A", "BUTTON"].includes(el.tagName) || el.getAttribute("role") === "button") || matches[0];
+    const candidates = [...document.querySelectorAll("a,button,[role=button],tr,.project-card,.project-item")].filter(visible);
+    const exact = candidates.filter((el) => {
+      const text = (el.textContent || "").trim().replace(/\s+/g, " ");
+      return text === name || text.split(/\s+/).includes(name) || text.includes(`${name} `);
+    });
+    if (exact.length < 1) return false;
+    const clickable = exact.find((el) => ["A", "BUTTON"].includes(el.tagName) || el.getAttribute("role") === "button") || exact[0];
     (clickable as HTMLElement).click();
     return true;
   }, projectName).catch(() => false);
-  if (found) await delay(3000);
-  return found;
+  if (clicked) await delay(3500);
+  return clicked;
 }
 
-async function verifyAgcAppByPackage(resultId: string, packageName: string, projectName: string, source: VerifiedAgcApp["source"] = "existing"): Promise<VerifiedAgcApp> {
-  await updateResult(resultId, { step: "Verifying AGC app by package" });
-  const agcAppId = await resolveAppId(packageName);
-  if (!agcAppId) throw new Error(`No verified Huawei AGC app found for package ${packageName}. Ads flow will not start.`);
-  const evidence = { packageName, projectName, agcAppId, source };
-  await updateResult(resultId, { agcAppId, step: `Verified AGC app ${agcAppId}` });
-  return evidence;
+async function verifyAgcAppByPackage(resultId: string, page: Page, packageName: string, projectName: string, source: VerifiedAgcApp["source"] = "existing", projectId?: string): Promise<VerifiedAgcApp> {
+  await updateResult(resultId, { step: "Verifying AGC app by exact package" });
+  const verified = await verifyAgcAppRemote(page, packageName, projectName, projectId);
+  await updateResult(resultId, { agcAppId: verified.agcAppId, agcProjectId: verified.projectId, step: `Verified AGC app ${verified.agcAppId}` });
+  return { packageName, projectName, agcAppId: verified.agcAppId, projectId: verified.projectId, source };
 }
 
 async function createAgcProjectAndApp(page: Page, resultId: string, packageName: string, projectName: string): Promise<VerifiedAgcApp> {
@@ -163,175 +264,247 @@ async function createAgcProjectAndApp(page: Page, resultId: string, packageName:
     return { packageName, projectName, agcAppId: existing, source: "existing" };
   }
 
-  await updateResult(resultId, { step: "Opening AGC projects" });
+  await updateResult(resultId, { step: "Opening exact AGC My projects route" });
   await ensureLoggedIn(page, AGC_PROJECTS_URL);
-  const projectsFrame = await bestFrame(page, ["Add Project", "My projects"]);
+  await page.waitForLoadState("domcontentloaded", { timeout: 40_000 }).catch(() => undefined);
+  await delay(4000);
 
-  await updateResult(resultId, { step: "Inspecting existing AGC projects" });
-  const projectFound = await findExistingProject(projectsFrame, projectName);
-  if (!projectFound) {
-    await updateResult(resultId, { step: "Creating AGC project" });
-    await clickControl(projectsFrame, /^Add Project$/i);
-    const projectForm = await bestFrame(page, ["Project name", "Finish"]);
-    await fillByLabel(projectForm, /Project name/i, projectName);
-    await clickControl(projectForm, /^Finish$/i);
-    await delay(5000);
+  let projectId: string | undefined;
+  const projectFrame = await bestFrame(page, ["Add Project", "My projects", "My Projects"], 60_000);
+  const reusedProject = await openExistingProjectByExactName(projectFrame, projectName);
+
+  if (reusedProject) {
+    projectId = page.url().match(/myProject\/(\d+)/)?.[1] || undefined;
+    await updateResult(resultId, { agcProjectId: projectId, step: projectId ? `Reusing exact AGC project ${projectId}` : "Reusing exact AGC project" });
   } else {
-    await updateResult(resultId, { step: "Reusing exact existing AGC project" });
-  }
-
-  const duplicateCheck = await resolveAppId(packageName);
-  if (duplicateCheck) {
-    await updateResult(resultId, { agcAppId: duplicateCheck, step: `Reusing existing AGC app ${duplicateCheck}` });
-    return { packageName, projectName, agcAppId: duplicateCheck, source: "existing" };
-  }
-
-  await updateResult(resultId, { step: "Creating AGC app" });
-  const appEntry = await bestFrame(page, ["Add app", "Add App", "App name"]);
-  await clickControl(appEntry, /^Add App$/i).catch(() => clickControl(appEntry, /^Add app$/i));
-  const appForm = await bestFrame(page, ["App name", "Package name", "Default language"]);
-  await fillByLabel(appForm, /App name/i, projectName);
-  await fillByLabel(appForm, /Package name/i, packageName);
-  await selectDropdown(appForm, /Category/i, "Game");
-  await selectDropdown(appForm, /Language|Default language/i, "English (US)");
-  await clickControl(appForm, /^OK$/i);
-  await delay(6000);
-
-  return verifyAgcAppByPackage(resultId, packageName, projectName, "created");
-}
-
-async function openAdsAppSelector(scope: Page | Frame) {
-  const opened = await scope.evaluate(() => {
-    const visible = (el: Element) => {
-      const r = el.getBoundingClientRect();
-      const s = getComputedStyle(el);
-      return r.width > 0 && r.height > 0 && s.display !== "none" && s.visibility !== "hidden";
-    };
-    const labels = [...document.querySelectorAll("label,.el-form-item__label,.hwc-form-label")].filter((el) => visible(el) && /App name/i.test(el.textContent || ""));
-    if (labels.length < 1) return false;
-    const root = labels[0].closest(".el-form-item,.form-item,.hwc-form-item") || labels[0].parentElement;
-    const trigger = root?.querySelector("input[readonly],input,.el-select,.hwc-select") as HTMLElement | null;
-    if (!trigger || !visible(trigger)) return false;
-    trigger.click();
-    return true;
-  }).catch(() => false);
-  if (!opened) throw new Error("Could not open Huawei Ads app selector.");
-  await delay(1500);
-}
-
-async function chooseExactAdsAppFromOpenDropdown(page: Page, verified: VerifiedAgcApp): Promise<VerifiedAdsApp> {
-  const chosen = await page.evaluate(({ projectName, agcAppId }) => {
-    const visible = (el: Element) => {
-      const r = el.getBoundingClientRect();
-      const s = getComputedStyle(el);
-      return r.width > 0 && r.height > 0 && s.display !== "none" && s.visibility !== "hidden";
-    };
-    const options = [...document.querySelectorAll(".el-select-dropdown__item,li[role='option'],div[role='option']")].filter(visible) as HTMLElement[];
-    const option = options.find((el) => {
-      const text = (el.textContent || "").trim();
-      return text.includes(agcAppId) || text.toLowerCase().includes(projectName.toLowerCase());
+    await updateResult(resultId, { step: "Creating AGC project from exact myProject route" });
+    await clickUniqueText(projectFrame, /^Add Project$/i, "button").catch(async () => {
+      await page.goto("https://developer.huawei.com/consumer/en/service/josp/agc/index.html#/addProject", { waitUntil: "domcontentloaded", timeout: 40_000 });
     });
-    if (!option) return null;
-    const label = (option.textContent || "").trim().replace(/\s+/g, " ");
-    const siteId = label.match(/\b([a-z0-9]{6,32}|\d{6,})\b/i)?.[1] || null;
-    option.click();
-    return { label, siteId };
-  }, verified);
+    const formFrame = await bestFrame(page, ["New project", "Finish"], 45_000);
+    const nameFilled = await fillFirst(formFrame, ['input[placeholder="Enter a project name."]', "input"], projectName);
+    if (!nameFilled) throw new Error("Could not fill exact AGC New project Name field.");
+    const projectCreateResponse = page.waitForResponse((res) => res.url().includes("/project-management-service/v1/projects") && res.request().method() === "POST", { timeout: 45_000 }).catch(() => null);
+    await clickUniqueText(formFrame, /^Finish$/i, "button");
+    const projectResp = await projectCreateResponse;
+    const projectJson = await projectResp?.json().catch(() => null);
+    await delay(5000);
 
-  if (!chosen) throw new Error(`Verified app ${verified.projectName}/${verified.agcAppId} was not found in Huawei Ads app selector.`);
-  if (!chosen.label.includes(verified.agcAppId) && !chosen.label.toLowerCase().includes(verified.projectName.toLowerCase())) {
-    throw new Error(`Huawei Ads selected the wrong app. Expected ${verified.projectName}/${verified.agcAppId}, got ${chosen.label}.`);
+    projectId = page.url().match(/myProject\/(\d+)/)?.[1]
+      || (projectJson && typeof projectJson === "object" ? String((projectJson as JsonObject).projectId || (projectJson as JsonObject).id || "") : "")
+      || undefined;
+    await updateResult(resultId, { agcProjectId: projectId, step: projectId ? `Created AGC project ${projectId}` : "Created AGC project" });
   }
-  await delay(1000);
-  return chosen;
+
+  await updateResult(resultId, { step: "Opening in-project Add app form" });
+  let addAppFrame = await bestFrame(page, ["Add app", "Add App", "Project settings"], 45_000);
+  await clickUniqueText(addAppFrame, /^Add app$/i, "button").catch(async () => clickUniqueText(addAppFrame, /^Add App$/i, "button"));
+  const appForm = await bestFrame(page, ["Package name", "Default language", "App name"], 45_000);
+
+  await fillFirst(appForm, ["input[placeholder^='Select a name']", "input[placeholder*='app name' i]", "input"], projectName);
+  const packageFilled = await fillFirst(appForm, ["input[placeholder='Enter 4 to 64 characters.']", "input[placeholder*='package' i]"], packageName);
+  if (!packageFilled) throw new Error("Could not fill AGC package-name field.");
+  await selectElementOption(appForm, "#PubProAppSortCombo input, input[readonly]", /^Game$/i).catch(async () => clickUniqueText(appForm, /^Game$/i, "option"));
+  await selectElementOption(appForm, "#PubProDefaultLanguagetCombo input, input[readonly]", /^English \(US\)$/i).catch(async () => clickUniqueText(appForm, /^English \(US\)$/i, "option"));
+  await clickUniqueText(appForm, /^OK$/i, "button").catch(async () => appForm.locator("button#PubProDetermine").click());
+  await delay(8000);
+
+  const verified = await verifyAgcAppByPackage(resultId, page, packageName, projectName, "created", projectId || page.url().match(/myProject\/(\d+)/)?.[1] || undefined);
+  if (!verified.projectId) await updateResult(resultId, { agcProjectId: page.url().match(/myProject\/(\d+)/)?.[1] || undefined });
+  return verified;
 }
 
-async function selectExactAdsApp(page: Page, resultId: string, verified: VerifiedAgcApp): Promise<VerifiedAdsApp> {
-  await updateResult(resultId, { step: "Opening Huawei Ads app management" });
-  await ensureLoggedIn(page, ADS_APPS_URL);
-  await delay(5000);
-  await updateResult(resultId, { step: "Selecting exact verified app in Ads" });
-
-  const frame = await bestFrame(page, ["App management", "App name", "Add app"]);
-  await openAdsAppSelector(frame);
-
-  const chosen = await chooseExactAdsAppFromOpenDropdown(page, verified);
-  await updateResult(resultId, { adsAppId: chosen.siteId ?? undefined, step: `Selected Ads app: ${chosen.label}` });
-  return chosen;
-}
-
-async function noteFingerprintUnsupported(resultId: string, settings: AppsAdsSettings) {
-  await updateResult(resultId, {
-    step: `Fingerprint setting preserved but not applied (${settings.fingerprint}). Huawei Ads fingerprint/test-device workflow is unsupported until exact selectors/API are verified.`,
+async function findAdsMedia(page: Page, verified: VerifiedAgcApp): Promise<VerifiedAdsApp | null> {
+  const media = await adsApi(page, "/media/getMediaList", { curpage: 1, number: 100, keyword: "", orderBy: "UPDATED_TIME_DESC" });
+  const rows = normalizeRows(media.json);
+  const matches = rows.filter((row) => {
+    const haystack = rowString(row);
+    return haystack.includes(verified.agcAppId.toLowerCase()) || haystack.includes(verified.packageName.toLowerCase()) || haystack.includes(verified.projectName.toLowerCase());
   });
+  if (matches.length > 1) throw new Error(`Publisher Center has ${matches.length} possible media matches for ${verified.projectName}/${verified.agcAppId}; refusing ambiguous selection.`);
+  if (matches.length === 0) return null;
+  const siteId = getSiteId(matches[0]);
+  if (!siteId) throw new Error(`Exact Publisher Center media match lacks site/media ID: ${safeJson(matches[0]).slice(0, 800)}`);
+  return { label: `${verified.projectName}(APK)${verified.agcAppId}`, siteId, media: matches[0], source: "existing" };
 }
 
-async function unknownRequiredFields(scope: Page | Frame): Promise<string[]> {
-  return scope.evaluate(() => {
-    const visible = (el: Element) => {
-      const r = el.getBoundingClientRect();
-      const s = getComputedStyle(el);
-      return r.width > 0 && r.height > 0 && s.display !== "none" && s.visibility !== "hidden";
-    };
-    const requiredItems = [...document.querySelectorAll(".is-required,.required,[aria-required='true']")].filter(visible);
-    return requiredItems
-      .map((item) => {
-        const root = item.closest(".el-form-item,.form-item,.hwc-form-item") || item;
-        const label = (root.querySelector("label,.el-form-item__label,.hwc-form-label")?.textContent || root.textContent || "Required field").trim().replace(/\s+/g, " ").slice(0, 120);
-        const control = root.querySelector("input,textarea,select") as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement | null;
-        const empty = control ? !control.value : !root.querySelector(".is-checked,.selected,.active");
-        return empty ? label : null;
-      })
-      .filter((v): v is string => Boolean(v));
-  }).catch(() => []);
-}
-
-function adTypeToQuery(type: AdUnitType) {
-  return type.toLowerCase();
-}
-
-async function createAdUnit(page: Page, resultId: string, verified: VerifiedAgcApp, adsApp: VerifiedAdsApp, type: AdUnitType, text: string): Promise<string> {
-  await updateResult(resultId, { step: `Creating ${type} ad unit` });
-  await page.goto(ADS_AD_UNIT_SELECT_URL, { waitUntil: "domcontentloaded", timeout: 40000 });
+async function importAdsApp(page: Page, resultId: string, verified: VerifiedAgcApp, settings: AppsAdsSettings): Promise<VerifiedAdsApp> {
+  await updateResult(resultId, { step: "Importing exact app into Publisher Center" });
+  await page.goto(ADS_ADD_APP_URL, { waitUntil: "domcontentloaded", timeout: 40_000 });
   await delay(3000);
 
-  const selectFrame = await bestFrame(page, ["Select ad format", "App name", "Next"]);
-  await openAdsAppSelector(selectFrame);
-  const selectedAdsApp = await chooseExactAdsAppFromOpenDropdown(page, verified);
-  if (adsApp.siteId && selectedAdsApp.siteId && selectedAdsApp.siteId !== adsApp.siteId) {
-    throw new Error(`Ad wizard selected wrong Ads app siteId. Expected ${adsApp.siteId}, got ${selectedAdsApp.siteId}.`);
+  const appInput = page.locator("input.el-select__input").nth(2);
+  await appInput.waitFor({ state: "visible", timeout: 20_000 });
+  await appInput.click();
+  await appInput.fill(verified.projectName);
+  await delay(5500);
+  const exactOption = page.locator(".el-select-dropdown__item").filter({ hasText: new RegExp(`^${verified.projectName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\(APK\\)${verified.agcAppId}$`) });
+  const optionCount = await exactOption.count();
+  if (optionCount !== 1) {
+    await screenshot(page, resultId, "ads-import-exact-option-missing");
+    const options = await page.locator(".el-select-dropdown__item").allTextContents().catch(() => []);
+    throw new Error(`Publisher Center Add app exact selector did not expose ${verified.projectName}(APK)${verified.agcAppId} after wait; count=${optionCount}; options=${options.slice(0, 20).join(" | ")}`);
   }
-  await selectDropdown(selectFrame, /Ad format|Format/i, type).catch(async () => clickControl(selectFrame, new RegExp(`^${type}$`, "i")));
-  await clickControl(selectFrame, /^Next$/i);
+  await exactOption.click();
+  await delay(800);
+
+  const fingerprintSelectors = [
+    "input[placeholder*='SHA-256' i]",
+    "input[placeholder*='fingerprint' i]",
+    "input[placeholder*='certificate' i]",
+  ];
+  const filled = await fillFirst(page, fingerprintSelectors, settings.fingerprint);
+  if (!filled) {
+    const inputs = page.locator("input:visible");
+    const count = await inputs.count();
+    if (count < 4) throw new Error("Could not locate SHA-256 certificate fingerprint input in Publisher Center import form.");
+    await inputs.nth(count - 1).fill(settings.fingerprint);
+  }
+
+  const submitResponse = page.waitForResponse((res) => res.url().includes("/media/") && res.request().method() === "POST", { timeout: 45_000 }).catch(() => null);
+  await page.getByRole("button", { name: "Submit", exact: true }).click();
+  await submitResponse;
+  await delay(6000);
+
+  const imported = await findAdsMedia(page, verified);
+  if (!imported) {
+    await screenshot(page, resultId, "ads-import-not-verified");
+    throw new Error(`Submitted Publisher Center import for ${verified.projectName}, but exact media could not be verified afterwards.`);
+  }
+  await updateResult(resultId, { adsAppId: imported.siteId, step: `Imported Publisher media ${imported.siteId}` });
+  return { ...imported, source: "imported" };
+}
+
+async function ensureAdsApp(page: Page, resultId: string, verified: VerifiedAgcApp, settings: AppsAdsSettings): Promise<VerifiedAdsApp> {
+  await updateResult(resultId, { step: "Opening Publisher Center app management" });
+  await ensureLoggedIn(page, ADS_APPS_URL);
+  await delay(4000);
+  const existing = await findAdsMedia(page, verified);
+  if (existing) {
+    await updateResult(resultId, { adsAppId: existing.siteId, step: `Reusing Publisher media ${existing.siteId}` });
+    return existing;
+  }
+  return importAdsApp(page, resultId, verified, settings);
+}
+
+async function existingAdUnits(page: Page, adsApp: VerifiedAdsApp, projectName: string): Promise<Partial<Record<AdUnitType, string>>> {
+  const ids: Partial<Record<AdUnitType, string>> = {};
+  const listResponse = await adsApi(page, "/slot/getSlotList", { curpage: 1, number: 100, keyword: "", mediaKeyword: "", orderBy: "UPDATED_TIME_DESC", siteId: adsApp.siteId });
+  const rows = normalizeRows(listResponse.json);
+  if (!rows.length) {
+    await page.goto(ADS_AD_UNIT_LIST_URL, { waitUntil: "domcontentloaded", timeout: 40_000 }).catch(() => undefined);
+    await delay(1500);
+    const body = await page.locator("body").innerText().catch(() => "");
+    for (const type of AD_UNIT_TYPES) {
+      const name = `${projectName} ${type}`;
+      const match = body.match(new RegExp(`${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}[\\s\\S]{0,500}?\\b([a-z0-9]{6,32})\\b`, "i"));
+      if (match?.[1] && AD_ID_RE.test(match[1])) ids[type] = match[1];
+    }
+    return ids;
+  }
+  for (const type of AD_UNIT_TYPES) {
+    const name = `${projectName} ${type}`;
+    const matches = rows.filter((row) => getAdName(row) === name && rowMatchesAdType(row, type));
+    if (matches.length > 1) throw new Error(`Duplicate existing ${type} ad units named ${name}; refusing ambiguous reuse.`);
+    if (matches.length === 1) {
+      const id = getAdId(matches[0]);
+      if (id) ids[type] = id;
+    }
+  }
+  return ids;
+}
+
+async function pickAdsAppInWizard(page: Page, verified: VerifiedAgcApp) {
+  const appInput = page.locator("input.el-select__input").first();
+  await appInput.waitFor({ state: "visible", timeout: 20_000 });
+  await appInput.click();
+  await appInput.fill(verified.projectName);
+  await delay(5500);
+  const exactOption = page.locator(".el-select-dropdown__item").filter({ hasText: new RegExp(`^${verified.projectName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\(APK\\)${verified.agcAppId}$`) });
+  const count = await exactOption.count();
+  if (count !== 1) throw new Error(`Ad-unit wizard exact app option count for ${verified.projectName}(APK)${verified.agcAppId}: ${count}`);
+  await exactOption.click();
+  await delay(700);
+}
+
+async function fillAdUnitForm(page: Page, type: AdUnitType, name: string, settings: AppsAdsSettings) {
+  await page.locator('input[placeholder="Enter an ad unit name."]').fill(name);
+
+  const descChoice = page.getByText("By text description", { exact: true });
+  if ((await descChoice.count()) === 1) {
+    await descChoice.click();
+    await delay(300);
+    const singleImage = page.locator(".material-type-checkbox .el-checkbox-button").filter({ hasText: /^Single image$/ });
+    if ((await singleImage.count()) === 1) await singleImage.click().catch(() => undefined);
+    const pos = page.locator('input[placeholder="Describe how to find an ad unit."]');
+    if ((await pos.count()) === 1) await pos.fill(settings.texts[type]);
+  }
+
+  for (const [placeholder, value] of [
+    ["Enter a description.", settings.texts[type]],
+    ["Enter description.", settings.texts[type]],
+    ["Describe how to find an ad unit.", settings.texts[type]],
+    ["Enter a reward item.", settings.rewardItem],
+    ["Enter the reward quantity.", settings.rewardQuantity],
+  ] as const) {
+    const field = page.locator(`input[placeholder="${placeholder}"]`);
+    if ((await field.count()) === 1) await field.fill(value);
+  }
+}
+
+async function verifyAdInListOrUi(page: Page, id: string, name: string, type: AdUnitType, adsApp: VerifiedAdsApp) {
+  const verify = await adsApi(page, "/slot/getSlotList", { curpage: 1, number: 100, keyword: id, mediaKeyword: "", orderBy: "UPDATED_TIME_DESC", siteId: adsApp.siteId });
+  const rows = normalizeRows(verify.json);
+  const exact = rows.filter((row) => getAdId(row) === id && getAdName(row) === name && rowMatchesAdType(row, type));
+  if (exact.length === 1) return;
+
+  await page.goto(ADS_AD_UNIT_LIST_URL, { waitUntil: "domcontentloaded", timeout: 40_000 });
+  await delay(1800);
+  const body = await page.locator("body").innerText().catch(() => "");
+  if (!body.includes(id) || !body.includes(name)) throw new Error(`${type} ad ID ${id} not found in API or Ad units UI verification.`);
+}
+
+async function createAdUnit(page: Page, resultId: string, verified: VerifiedAgcApp, adsApp: VerifiedAdsApp, type: AdUnitType, settings: AppsAdsSettings): Promise<string> {
+  const stableName = `${verified.projectName} ${type}`;
+  await updateResult(resultId, { step: `Creating ${type} ad unit` });
+  await page.goto(ADS_AD_UNIT_SELECT_URL, { waitUntil: "domcontentloaded", timeout: 40_000 });
   await delay(2500);
+  await pickAdsAppInWizard(page, verified);
 
-  const form = await bestFrame(page, ["Set ad unit", "Ad unit name", "Save"]);
-  await fillByLabel(form, /Ad unit name|Ad-unit name|Placement name|Name/i, `${verified.projectName} ${type}`);
-  await fillByLabel(form, /Description|Text/i, text).catch(() => undefined);
+  const card = page.locator(".ad-type-title").filter({ hasText: new RegExp(`^${type}$`) });
+  const cardCount = await card.count();
+  if (cardCount !== 1) throw new Error(`Expected one ${type} ad-format card, found ${cardCount}.`);
+  await card.click();
+  await page.getByRole("button", { name: /^(Save|Next)$/ }).click();
+  await delay(1800);
 
-  const unresolved = (await unknownRequiredFields(form)).filter((field) => !/ad unit name|ad-unit name|placement name|name|description|text/i.test(field));
-  if (unresolved.length > 0) {
-    throw new Error(`Cannot safely create ${type}: unknown required Huawei Ads fields remain: ${unresolved.join(", ")}`);
+  await page.locator('input[placeholder="Enter an ad unit name."]').waitFor({ state: "visible", timeout: 20_000 });
+  await screenshot(page, resultId, `${type.toLowerCase()}-form`);
+  await fillAdUnitForm(page, type, stableName, settings);
+
+  const savePromise = page.waitForResponse((response) => response.url().includes("/slot/doSave") && response.request().method() === "POST", { timeout: 15_000 }).catch(() => null);
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  const saveResponse = await savePromise;
+  if (!saveResponse) {
+    await screenshot(page, resultId, `${type.toLowerCase()}-save-blocker`);
+    const body = await page.locator("body").innerText().catch(() => "");
+    throw new Error(`${type} Save did not issue /slot/doSave; visible UI: ${body.slice(-2500)}`);
   }
+  const save = { request: saveResponse.request().postData(), response: await saveResponse.json().catch(() => null) as JsonObject | null };
 
-  const saveResponse = page.waitForResponse((response) => response.url().includes("/slot/doSave") && response.request().method() === "POST", { timeout: 30000 });
-  await clickControl(form, /^Save$/i);
-  const response = await saveResponse;
-  const payload = await response.json().catch(() => null) as { data?: unknown; ret?: { code?: string; msg?: string } } | null;
-  const id = typeof payload?.data === "string" ? payload.data : (payload?.data && typeof payload.data === "object" && "adid" in payload.data ? String((payload.data as { adid?: unknown }).adid) : null);
-  if (!id || !AD_ID_RE.test(id)) {
-    throw new Error(`Huawei Ads did not return a valid ${type} ad ID from /slot/doSave. Response: ${JSON.stringify(payload)?.slice(0, 500)}`);
+  const parsedRequest = save.request ? JSON.parse(save.request) as JsonObject : {};
+  if (String(parsedRequest.siteId) !== adsApp.siteId || String(parsedRequest.name) !== stableName || String(parsedRequest.adType || "") !== AD_TYPE_CODES[type]) {
+    throw new Error(`${type} /slot/doSave request mismatch: ${safeJson(parsedRequest).slice(0, 800)}`);
   }
+  const data = save.response?.data;
+  const id = typeof data === "string" ? data : data && typeof data === "object" ? String((data as JsonObject).adid || (data as JsonObject).adId || "") : "";
+  if (!AD_ID_RE.test(id)) throw new Error(`${type} /slot/doSave did not return a valid ad ID: ${safeJson(save.response).slice(0, 800)}`);
 
-  const finishedUrl = page.url();
-  if (!finishedUrl.includes("adUnitFinished") && !(await frameText(page)).includes(id)) {
-    throw new Error(`Created ${type} ad ID ${id}, but finished page did not verify it.`);
-  }
-
-  await page.goto(`${ADS_AD_UNIT_LIST_URL}&keyword=${encodeURIComponent(id)}&adType=${encodeURIComponent(adTypeToQuery(type))}`, { waitUntil: "domcontentloaded", timeout: 40000 }).catch(() => undefined);
-  await delay(2500);
-  const listed = (await frameText(page)).includes(id);
-  if (!listed) throw new Error(`Created ${type} ad ID ${id}, but it was not found in the ad-unit list verification page.`);
+  await delay(900);
+  const finishedBody = await page.locator("body").innerText().catch(() => "");
+  if (!page.url().includes("adUnitFinished") && !finishedBody.includes(id)) throw new Error(`${type} created ID ${id}, but Finished page did not verify it.`);
+  await verifyAdInListOrUi(page, id, stableName, type, adsApp);
+  await persistAdId(resultId, type, id);
   await updateResult(resultId, { step: `Verified ${type} ad unit ${id}` });
   return id;
 }
@@ -349,31 +522,34 @@ export async function runAppsAdsResult(resultId: string, mode: AppsAdsMode, sett
     page = await context.newPage();
 
     let verified: VerifiedAgcApp | null = null;
-    if (mode === "APP_ONLY" || mode === "BOTH") {
-      verified = await createAgcProjectAndApp(page, resultId, packageName, projectName);
-    } else if (mode === "ADS_ONLY") {
-      verified = await verifyAgcAppByPackage(resultId, packageName, projectName, "existing");
-    }
-
+    if (mode === "APP_ONLY" || mode === "BOTH") verified = await createAgcProjectAndApp(page, resultId, packageName, projectName);
+    else verified = await verifyAgcAppByPackage(resultId, page, packageName, projectName, "existing");
     if (!verified) throw new Error("Verified AGC app evidence missing; refusing to continue.");
 
     if (mode === "ADS_ONLY" || mode === "BOTH") {
-      const adsApp = await selectExactAdsApp(page, resultId, verified);
-      await noteFingerprintUnsupported(resultId, settings);
-      const adUnitIds: Partial<Record<AdUnitType, string>> = {};
-      for (const type of AD_UNIT_TYPES) adUnitIds[type] = await createAdUnit(page, resultId, verified, adsApp, type, settings.texts[type]);
+      const adsApp = await ensureAdsApp(page, resultId, verified, settings);
+      const fromDb = await readExistingAdIds(resultId);
+      const fromRemote = await existingAdUnits(page, adsApp, projectName).catch(() => ({} as Partial<Record<AdUnitType, string>>));
+      const adUnitIds: Partial<Record<AdUnitType, string>> = { ...fromRemote, ...fromDb };
       await updateResult(resultId, { adUnitIds });
+      for (const type of AD_UNIT_TYPES) {
+        if (adUnitIds[type]) {
+          await updateResult(resultId, { step: `Reusing ${type} ad unit ${adUnitIds[type]}` });
+          continue;
+        }
+        adUnitIds[type] = await createAdUnit(page, resultId, verified, adsApp, type, settings);
+        await updateResult(resultId, { adUnitIds });
+      }
     }
 
     await page.close().catch(() => undefined);
     await updateResult(resultId, { status: "SUCCEEDED", step: "Done", errorMessage: null });
   } catch (err) {
+    if (page) await screenshot(page, resultId, "failure").catch(() => undefined);
     await page?.close().catch(() => undefined);
     await updateResult(resultId, { status: "FAILED", errorMessage: err instanceof Error ? err.message : String(err) });
     throw err;
   } finally {
-    // Keep the persistent Huawei browser/session alive; this worker only opened
-    // a CDP attachment and page. Playwright does not expose a safe CDP
-    // "disconnect" primitive here, so intentionally avoid browser.close().
+    // Keep the persistent Huawei browser/session alive; only close the temporary page above.
   }
 }

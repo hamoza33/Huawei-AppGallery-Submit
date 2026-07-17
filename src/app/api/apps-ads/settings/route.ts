@@ -7,6 +7,8 @@ export const runtime = "nodejs";
 const SettingsSchema = z.object({
   fingerprint: z.string().min(1).optional(),
   texts: z.record(z.string()).optional(),
+  rewardItem: z.string().min(1).optional(),
+  rewardQuantity: z.string().min(1).optional(),
 });
 
 export async function GET() {
@@ -18,5 +20,10 @@ export async function POST(req: Request) {
   const texts = body.texts
     ? Object.fromEntries(AD_UNIT_TYPES.map((type) => [type, body.texts?.[type] || ""]))
     : undefined;
-  return NextResponse.json(await saveAppsAdsSettings({ fingerprint: body.fingerprint, texts: texts as any }));
+  return NextResponse.json(await saveAppsAdsSettings({
+    fingerprint: body.fingerprint,
+    texts: texts as any,
+    rewardItem: body.rewardItem,
+    rewardQuantity: body.rewardQuantity,
+  }));
 }

@@ -12,6 +12,7 @@ export async function processAppsAdsRun(runId: string) {
   const settings = await getAppsAdsSettings();
   let failed = 0;
   for (const result of run.results) {
+    if (result.status === "SUCCEEDED") continue;
     try {
       await runAppsAdsResult(result.id, run.mode, settings);
     } catch {
