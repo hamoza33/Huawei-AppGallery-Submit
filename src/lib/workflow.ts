@@ -298,7 +298,7 @@ function localizationMatches(
   local: { title: string; description: string; shortDescription: string; whatsNew?: string | null },
 ): boolean {
   if (!remote) return false;
-  return normalized(remote.appName) === normalized(local.title).slice(0, 64) &&
+  return normalized(remote.appName) === normalized(local.title).slice(0, 65) &&
     normalized(remote.appDesc) === normalized(local.description).slice(0, 8000) &&
     normalized(remote.briefInfo) === normalized(local.shortDescription).slice(0, 80) &&
     (!normalized(local.whatsNew) || normalized(remote.newFeatures) === normalized(local.whatsNew).slice(0, 500));

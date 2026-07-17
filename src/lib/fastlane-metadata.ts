@@ -34,7 +34,7 @@ export async function writeFastlaneMetadata(
   for (const loc of localizations) {
     const folder = path.join(metadataPath, toHuaweiLocale(loc.locale));
     await fs.mkdir(folder, { recursive: true });
-    await fs.writeFile(path.join(folder, "app_name"), clamp(loc.title, 64), "utf8");
+    await fs.writeFile(path.join(folder, "app_name"), clamp(loc.title, 65), "utf8");
     await fs.writeFile(path.join(folder, "introduction"), clamp(loc.shortDescription, 80), "utf8");
     await fs.writeFile(path.join(folder, "app_description"), clamp(loc.description, 8000), "utf8");
     if (loc.whatsNew && loc.whatsNew.trim()) {

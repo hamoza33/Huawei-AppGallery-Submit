@@ -5,7 +5,7 @@ import { z } from "zod";
 export const runtime = "nodejs";
 
 const PatchSchema = z.object({
-  title: z.string().min(1).max(64).optional(),
+  title: z.string().min(1).max(65).optional(),
   shortDescription: z.string().min(1).max(80).optional(),
   description: z.string().min(1).max(4000).optional(),
   keywords: z.string().max(500).optional(),

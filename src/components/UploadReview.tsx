@@ -359,7 +359,7 @@ function LocalizationEditor({
           className="input"
           value={data.title}
           onChange={(e) => setData({ ...data, title: e.target.value })}
-          maxLength={64}
+          maxLength={65}
         />
       </div>
       <div>
