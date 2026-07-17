@@ -21,7 +21,31 @@ const ADS_AD_UNIT_LIST_URL = `${ADS_BASE_URL}#/navigat/adUnitList`;
 const ADS_API_BASE = "https://svc-dra.developer.huawei.com/svc/ads-ssp/ssp";
 const CDP_URL = process.env.CDP_URL || "http://localhost:9222";
 const AD_ID_RE = /^[a-z0-9]{6,32}$/;
+const HUAWEI_RENDER_SETTLE_MS = Math.max(1000, Number(process.env.HUAWEI_RENDER_SETTLE_MS || 5000));
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Huawei's AGC and Publisher Center are SPAs: domcontentloaded often fires
+ * while only the outer shell is visible. Keep a deliberate render timer,
+ * opportunistically wait for network quiet, and do not continue while a
+ * visible loading overlay remains. Element-specific waits still follow this.
+ */
+async function waitForHuaweiPageReady(page: Page, settleMs = HUAWEI_RENDER_SETTLE_MS) {
+  await Promise.all([
+    delay(settleMs),
+    page.waitForLoadState("networkidle", { timeout: settleMs + 10_000 }).catch(() => undefined),
+  ]);
+
+  const loading = page.locator([
+    ".el-loading-mask:visible",
+    ".loading-mask:visible",
+    ".loading-overlay:visible",
+    "[aria-busy='true']:visible",
+  ].join(","));
+  const deadline = Date.now() + 20_000;
+  while (Date.now() < deadline && await loading.count().catch(() => 0)) await delay(500);
+  await delay(500);
+}
 
 type AppsAdsMode = "APP_ONLY" | "ADS_ONLY" | "BOTH";
 type JsonObject = Record<string, unknown>;
@@ -286,7 +310,7 @@ async function createAgcProjectAndApp(page: Page, resultId: string, packageName:
   await updateResult(resultId, { step: "Opening exact AGC My projects route" });
   await ensureLoggedIn(page, AGC_PROJECTS_URL);
   await page.waitForLoadState("domcontentloaded", { timeout: 40_000 }).catch(() => undefined);
-  await delay(4000);
+  await waitForHuaweiPageReady(page);
 
   let projectId: string | undefined;
   // Huawei currently renders the card as “Add project” (lowercase p).
@@ -373,7 +397,7 @@ async function findAdsMedia(page: Page, verified: VerifiedAgcApp): Promise<Verif
 
 async function findAdsMediaInUi(page: Page, verified: VerifiedAgcApp): Promise<VerifiedAdsApp | null> {
   await page.goto(ADS_APPS_URL, { waitUntil: "domcontentloaded", timeout: 40_000 });
-  await delay(2500);
+  await waitForHuaweiPageReady(page);
   const search = page.locator('input[placeholder="Search by app name, app ID, or ad unit ID"]');
   if (await search.count() !== 1) return null;
   await search.fill(verified.projectName);
@@ -393,7 +417,7 @@ async function findAdsMediaInUi(page: Page, verified: VerifiedAgcApp): Promise<V
 async function importAdsApp(page: Page, resultId: string, verified: VerifiedAgcApp, settings: AppsAdsSettings): Promise<VerifiedAdsApp> {
   await updateResult(resultId, { step: "Importing exact app into Publisher Center" });
   await page.goto(ADS_ADD_APP_URL, { waitUntil: "domcontentloaded", timeout: 40_000 });
-  await delay(3000);
+  await waitForHuaweiPageReady(page);
 
   const appInput = page.locator("input.el-select__input:not([readonly]):visible");
   const inputCount = await appInput.count();
@@ -450,7 +474,7 @@ async function importAdsApp(page: Page, resultId: string, verified: VerifiedAgcA
 async function ensureAdsApp(page: Page, resultId: string, verified: VerifiedAgcApp, settings: AppsAdsSettings): Promise<VerifiedAdsApp> {
   await updateResult(resultId, { step: "Opening Publisher Center app management" });
   await ensureLoggedIn(page, ADS_APPS_URL);
-  await delay(4000);
+  await waitForHuaweiPageReady(page);
   const existing = await findAdsMedia(page, verified) || await findAdsMediaInUi(page, verified);
   if (existing) {
     await updateResult(resultId, { adsAppId: existing.siteId, step: `Reusing Publisher media ${existing.siteId}` });
@@ -465,7 +489,7 @@ async function existingAdUnits(page: Page, adsApp: VerifiedAdsApp, projectName: 
   const rows = normalizeRows(listResponse.json);
   if (!rows.length) {
     await page.goto(ADS_AD_UNIT_LIST_URL, { waitUntil: "domcontentloaded", timeout: 40_000 }).catch(() => undefined);
-    await delay(1500);
+    await waitForHuaweiPageReady(page);
     const body = await page.locator("body").innerText().catch(() => "");
     for (const type of AD_UNIT_TYPES) {
       const name = `${projectName} ${type}`;
@@ -531,7 +555,7 @@ async function verifyAdInListOrUi(page: Page, id: string, name: string, type: Ad
   if (exact.length === 1) return;
 
   await page.goto(ADS_AD_UNIT_LIST_URL, { waitUntil: "domcontentloaded", timeout: 40_000 });
-  await delay(1800);
+  await waitForHuaweiPageReady(page);
   const body = await page.locator("body").innerText().catch(() => "");
   if (!body.includes(id) || !body.includes(name)) throw new Error(`${type} ad ID ${id} not found in API or Ad units UI verification.`);
 }
@@ -540,7 +564,7 @@ async function createAdUnit(page: Page, resultId: string, verified: VerifiedAgcA
   const stableName = `${verified.projectName} ${type}`;
   await updateResult(resultId, { step: `Creating ${type} ad unit` });
   await page.goto(`${ADS_AD_UNIT_SELECT_URL}?siteId=${encodeURIComponent(adsApp.siteId)}&mediaType=1`, { waitUntil: "domcontentloaded", timeout: 40_000 });
-  await delay(2500);
+  await waitForHuaweiPageReady(page);
   const selectedLabel = `${verified.projectName}(APK)${verified.agcAppId}`;
   const body = await page.locator("body").innerText().catch(() => "");
   if (!body.includes(selectedLabel)) await pickAdsAppInWizard(page, verified);
