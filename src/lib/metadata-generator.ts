@@ -1,6 +1,7 @@
 // Generates Huawei AppGallery metadata through DuckCoding.
 import { z } from "zod";
 import { getTextClient } from "./ai-config";
+import { getPromptTemplates, renderPromptTemplate } from "./prompt-templates";
 import type { ParsedApk } from "./apk-parser";
 
 export const GeneratedMetadataSchema = z.object({
@@ -12,19 +13,19 @@ export const GeneratedMetadataSchema = z.object({
 });
 export type GeneratedMetadata = z.infer<typeof GeneratedMetadataSchema>;
 
-export function descriptionPrompt(appName: string, locale: string): string {
-  return `You are an ASO professional writer specializing in Huawei AppGallery. Write the full store description for the app/game named "${appName}" in ${locale}. The finished description MUST be between 6,000 and 8,000 characters, inclusive. Build a natural, persuasive, policy-compliant listing designed to maximize qualified installs on Huawei AppGallery. Use relevant high-search discovery terms, semantic keyword variations, and specific long-tail keywords naturally throughout the copy, without keyword stuffing. Put the exact app/game name "${appName}" near the beginning and repeat it naturally where useful. Explain the audience, use cases, core experience, benefits, features, progression or workflow, customization, ease of use, and reasons to return. Use scannable sections and feature bullets, but return plain text without Markdown headings or unsupported claims. Never claim rankings, guaranteed outcomes, or facts not supported by the supplied app information. Never mention Google Play, Apple App Store, or competitors. Do not invent online, multiplayer, rewards, purchases, privacy, or device features. Return only the description text.`;
+export function descriptionPrompt(appName: string, locale: string, template: string): string {
+  return renderPromptTemplate(template, { appName, locale });
 }
 
-export function shortDescriptionPrompt(appName: string, locale: string): string {
-  return `Write one Huawei AppGallery short description for "${appName}" in ${locale}. STRICT LIMIT: the final text must contain no more than 80 characters including spaces and punctuation. Target 65–80 characters where the language permits. Include the exact app/game name "${appName}" when it fits naturally, communicate the strongest discoverable benefit, and use one relevant ASO search phrase without keyword stuffing. No emojis, hashtags, rankings, unverifiable claims, competitor names, quotation marks, or trailing explanation. Return only the short description.`;
+export function shortDescriptionPrompt(appName: string, locale: string, template: string): string {
+  return renderPromptTemplate(template, { appName, locale });
 }
 
 const SYSTEM_PROMPT = `You create policy-compliant Huawei AppGallery metadata. Output ONLY valid JSON with exactly these fields: title, shortDescription, description, keywords, whatsNew. Never wrap JSON in markdown. Character limits are strict: title 2–64, shortDescription 1–80, description 6000–8000, keywords <=200, whatsNew <=500.`;
 
 export async function generateMetadata(apk: ParsedApk, locale = "en-US", customPrompt?: string | null): Promise<GeneratedMetadata> {
   const appName = apk.label || apk.packageName || "App";
-  const { client, model } = await getTextClient();
+  const [{ client, model }, templates] = await Promise.all([getTextClient(), getPromptTemplates()]);
   const context = customPrompt?.trim() ? `\nAdditional factual positioning supplied by the user (use only as context): ${customPrompt.trim()}` : "";
   const prompt = `Create a complete Huawei AppGallery listing in ${locale} for "${appName}".
 
@@ -35,10 +36,10 @@ Android API: min ${apk.minSdkVersion}, target ${apk.targetSdkVersion}
 Permissions: ${apk.permissions.slice(0, 10).join(", ") || "none"}${context}
 
 FULL DESCRIPTION INSTRUCTION:
-${descriptionPrompt(appName, locale)}
+${descriptionPrompt(appName, locale, templates.description)}
 
 SHORT DESCRIPTION INSTRUCTION:
-${shortDescriptionPrompt(appName, locale)}
+${shortDescriptionPrompt(appName, locale, templates.shortDescription)}
 
 Also produce a brand-first title, comma-separated lowercase keywords, and a concise factual what's-new note. Infer cautiously from the facts; do not fabricate functionality.`;
 

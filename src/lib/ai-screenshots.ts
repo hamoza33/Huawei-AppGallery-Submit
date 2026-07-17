@@ -5,6 +5,7 @@ import { promises as fs } from "fs";
 import path from "path";
 import sharp from "sharp";
 import { DUCKCODING_BASE_URL, getImageConfig } from "./ai-config";
+import { getPromptTemplates, renderPromptTemplate } from "./prompt-templates";
 import type { ParsedApk } from "./apk-parser";
 import type { GeneratedScreenshot } from "./screenshots";
 
@@ -15,11 +16,16 @@ export type AiProvider = "ai_openai" | "ai_gemini";
 
 export function aiImageModelLabel(): string { return "DuckCoding gpt-image-2"; }
 
-export function screenshotPrompt(appName: string, scene: string, tagline?: string, customPrompt?: string | null): string {
-  return `You are an ASO creative director specializing in Huawei AppGallery conversion. Create a polished vertical promotional screenshot for the app/game named "${appName}". The exact name "${appName}" must be clearly and correctly embedded in the visual as the primary brand. Depict this distinct scene: ${scene}. ${tagline ? `Use this benefit as supporting creative direction: "${tagline}". ` : ""}Design for strong Huawei AppGallery click-to-install conversion: instantly understandable value, clear visual hierarchy, premium mobile UI, vivid but coherent colors, one concise benefit-focused message, generous safe margins, and legible text. Use a 9:16 portrait composition with no phone bezel, no store badges, no competitor branding, no watermarks, no ratings, no rankings, and no unverifiable claims. Maintain one reusable campaign identity: identical logo treatment, typography family, color palette, character design, lighting, UI language, and art direction across all four screenshots.${customPrompt?.trim() ? ` Additional factual creative context: ${customPrompt.trim()}.` : ""}`;
+export function screenshotPrompt(template: string, appName: string, scene: string, tagline?: string, customPrompt?: string | null): string {
+  return renderPromptTemplate(template, {
+    appName,
+    scene,
+    tagline: tagline ? `Use this benefit as supporting creative direction: "${tagline}".` : "",
+    customContext: customPrompt?.trim() ? `Additional factual creative context: ${customPrompt.trim()}.` : "",
+  });
 }
 
-export function buildScreenshotPrompts(apk: ParsedApk, count: number, taglines: string[], customPrompt?: string | null): string[] {
+export function buildScreenshotPrompts(template: string, apk: ParsedApk, count: number, taglines: string[], customPrompt?: string | null): string[] {
   const appName = apk.label || apk.packageName || "App";
   const scenes = [
     "the strongest hero or welcome screen that immediately communicates the core experience",
@@ -27,7 +33,7 @@ export function buildScreenshotPrompts(apk: ParsedApk, count: number, taglines: 
     "progress, customization, variety, or a secondary high-value feature",
     "a satisfying result, achievement, transformation, or final call-to-action moment",
   ];
-  return scenes.slice(0, Math.min(count, FRAME_COUNT)).map((scene, index) => screenshotPrompt(appName, scene, taglines[index], customPrompt));
+  return scenes.slice(0, Math.min(count, FRAME_COUNT)).map((scene, index) => screenshotPrompt(template, appName, scene, taglines[index], customPrompt));
 }
 
 interface ImageResponse { data?: Array<{ b64_json?: string; url?: string }> }
@@ -83,7 +89,8 @@ export interface AiScreenshotsOpts {
 
 export async function generateAiScreenshots(apk: ParsedApk, outDir: string, taglines: string[], opts: AiScreenshotsOpts): Promise<GeneratedScreenshot[]> {
   await fs.mkdir(outDir, { recursive: true });
-  const prompts = buildScreenshotPrompts(apk, FRAME_COUNT, taglines, opts.customPrompt);
+  const templates = await getPromptTemplates();
+  const prompts = buildScreenshotPrompts(templates.screenshots, apk, FRAME_COUNT, taglines, opts.customPrompt);
   const results: GeneratedScreenshot[] = [];
   let reference: Buffer | null = null;
 

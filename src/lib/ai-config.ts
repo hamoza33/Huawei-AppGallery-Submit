@@ -1,6 +1,7 @@
 // DuckCoding AI configuration. DuckCoding exposes an OpenAI-compatible API.
 import OpenAI from "openai";
 import { getSetting, getSettingOrEnv } from "./settings";
+import { getPromptSettingsView } from "./prompt-templates";
 
 export type TextProvider = "duckcoding";
 export type ImageProvider = "duckcoding";
@@ -66,11 +67,12 @@ export async function getImageConfig(): Promise<ImageConfig> {
 }
 
 export async function getAiSettingsView() {
-  const [textModel, imageModel, textDbKey, imageDbKey] = await Promise.all([
+  const [textModel, imageModel, textDbKey, imageDbKey, promptSettings] = await Promise.all([
     getSetting(SK.textModel),
     getSetting(SK.imageModel),
     getSetting(SK.keyDuckcodingText),
     getSetting(SK.keyDuckcodingImage),
+    getPromptSettingsView(),
   ]);
   return {
     textProvider: "duckcoding" as const,
@@ -84,5 +86,6 @@ export async function getAiSettingsView() {
       text: { fromDb: !!textDbKey, fromEnv: !!process.env.DUCKCODING_TEXT_API_KEY },
       image: { fromDb: !!imageDbKey, fromEnv: !!process.env.DUCKCODING_IMAGE_API_KEY },
     },
+    ...promptSettings,
   };
 }

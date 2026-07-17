@@ -1,0 +1,49 @@
+import { getSetting } from "./settings";
+
+export const PROMPT_KEYS = {
+  description: "ai.prompt.description",
+  shortDescription: "ai.prompt.shortDescription",
+  screenshots: "ai.prompt.screenshots",
+} as const;
+
+export type PromptKind = keyof typeof PROMPT_KEYS;
+
+export const DEFAULT_PROMPT_TEMPLATES: Record<PromptKind, string> = {
+  description: `You are an ASO professional writer specializing in Huawei AppGallery. Write the full store description for the app/game named "{appName}" in {locale}. The finished description MUST be between 6,000 and 8,000 characters, inclusive. Build a natural, persuasive, policy-compliant listing designed to maximize qualified installs on Huawei AppGallery. Use relevant high-search discovery terms, semantic keyword variations, and specific long-tail keywords naturally throughout the copy, without keyword stuffing. Put the exact app/game name "{appName}" near the beginning and repeat it naturally where useful. Explain the audience, use cases, core experience, benefits, features, progression or workflow, customization, ease of use, and reasons to return. Use scannable sections and feature bullets, but return plain text without Markdown headings or unsupported claims. Never claim rankings, guaranteed outcomes, or facts not supported by the supplied app information. Never mention Google Play, Apple App Store, or competitors. Do not invent online, multiplayer, rewards, purchases, privacy, or device features. Return only the description text.`,
+  shortDescription: `Write one Huawei AppGallery short description for "{appName}" in {locale}. STRICT LIMIT: the final text must contain no more than 80 characters including spaces and punctuation. Target 65–80 characters where the language permits. Include the exact app/game name "{appName}" when it fits naturally, communicate the strongest discoverable benefit, and use one relevant ASO search phrase without keyword stuffing. No emojis, hashtags, rankings, unverifiable claims, competitor names, quotation marks, or trailing explanation. Return only the short description.`,
+  screenshots: `You are an ASO creative director specializing in Huawei AppGallery conversion. Create a polished vertical promotional screenshot for the app/game named "{appName}". The exact name "{appName}" must be clearly and correctly embedded in the visual as the primary brand. Depict this distinct scene: {scene}. {tagline} Design for strong Huawei AppGallery click-to-install conversion: instantly understandable value, clear visual hierarchy, premium mobile UI, vivid but coherent colors, one concise benefit-focused message, generous safe margins, and legible text. Use a 9:16 portrait composition with no phone bezel, no store badges, no competitor branding, no watermarks, no ratings, no rankings, and no unverifiable claims. Maintain one reusable campaign identity: identical logo treatment, typography family, color palette, character design, lighting, UI language, and art direction across all four screenshots. {customContext}`,
+};
+
+export const PROMPT_PLACEHOLDERS: Record<PromptKind, string[]> = {
+  description: ["{appName}", "{locale}"],
+  shortDescription: ["{appName}", "{locale}"],
+  screenshots: ["{appName}", "{scene}", "{tagline}", "{customContext}"],
+};
+
+export async function getPromptTemplates(): Promise<Record<PromptKind, string>> {
+  const kinds = Object.keys(PROMPT_KEYS) as PromptKind[];
+  const values = await Promise.all(kinds.map((kind) => getSetting(PROMPT_KEYS[kind])));
+  return Object.fromEntries(kinds.map((kind, index) => [kind, values[index]?.trim() || DEFAULT_PROMPT_TEMPLATES[kind]])) as Record<PromptKind, string>;
+}
+
+export async function getPromptSettingsView() {
+  const kinds = Object.keys(PROMPT_KEYS) as PromptKind[];
+  const stored = await Promise.all(kinds.map((kind) => getSetting(PROMPT_KEYS[kind])));
+  return {
+    prompts: Object.fromEntries(kinds.map((kind, index) => [kind, stored[index]?.trim() || DEFAULT_PROMPT_TEMPLATES[kind]])) as Record<PromptKind, string>,
+    promptDefaults: DEFAULT_PROMPT_TEMPLATES,
+    promptCustom: Object.fromEntries(kinds.map((kind, index) => [kind, !!stored[index]?.trim()])) as Record<PromptKind, boolean>,
+    promptPlaceholders: PROMPT_PLACEHOLDERS,
+  };
+}
+
+export function validatePromptTemplate(kind: PromptKind, template: string): string | null {
+  if (!template.trim()) return "Prompt cannot be empty.";
+  if (template.length > 12_000) return "Prompt cannot exceed 12,000 characters.";
+  if (!template.includes("{appName}")) return "The {appName} placeholder is required so every generated asset uses the uploaded app/game name.";
+  return null;
+}
+
+export function renderPromptTemplate(template: string, values: Record<string, string | null | undefined>): string {
+  return template.replace(/\{(appName|locale|scene|tagline|customContext)\}/g, (_match, key: string) => values[key]?.trim() || "").replace(/[ \t]+\n/g, "\n").replace(/ {2,}/g, " ").trim();
+}
