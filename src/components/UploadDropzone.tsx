@@ -11,7 +11,7 @@ interface AppOption {
 
 const SCREENSHOT_SOURCES: Array<{ value: string; label: string; hint: string }> = [
   { value: "vmos", label: "VMOS emulator (real device)", hint: "Installs the APK on a cloud Android device and captures real screens from different stages." },
-  { value: "ai_openai", label: "AI · DuckCoding (gpt-image-2)", hint: "Generates exactly four consistent ASO screenshots. Each new frame uses the preceding frame as its visual reference." },
+  { value: "ai_openai", label: "AI · DuckCoding (gpt-image-2)", hint: "Generates exactly four distinct ASO concepts while preserving the same main character identity from the first frame." },
   { value: "template", label: "Template (icon + tagline)", hint: "Fast deterministic mockups using the app icon and generated taglines." },
 ];
 

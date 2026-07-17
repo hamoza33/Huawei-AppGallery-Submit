@@ -112,7 +112,7 @@ export async function stepAutoLinkApp(uploadId: string) {
 
 export async function stepGenerateMetadata(uploadId: string) {
   await setStatus(uploadId, { status: "GENERATING_METADATA", currentStep: "metadata", progress: 25 });
-  await logEvent(uploadId, "info", "Generating English metadata via GPT-4o");
+  await logEvent(uploadId, "info", "Generating English metadata via DuckCoding");
 
   const upload = await prisma.upload.findUniqueOrThrow({ where: { id: uploadId } });
   const apk = {

@@ -7,7 +7,7 @@ import type { ParsedApk } from "./apk-parser";
 export const GeneratedMetadataSchema = z.object({
   title: z.string().min(2).max(64),
   shortDescription: z.string().min(1).max(80),
-  description: z.string().min(6000).max(8000),
+  description: z.string().min(5000).max(6000),
   keywords: z.string().max(200),
   whatsNew: z.string().max(500),
 });
@@ -21,7 +21,7 @@ export function shortDescriptionPrompt(appName: string, locale: string, template
   return renderPromptTemplate(template, { appName, locale });
 }
 
-const SYSTEM_PROMPT = `You create policy-compliant Huawei AppGallery metadata. Output ONLY valid JSON with exactly these fields: title, shortDescription, description, keywords, whatsNew. Never wrap JSON in markdown. Character limits are strict: title 2–64, shortDescription 1–80, description 6000–8000, keywords <=200, whatsNew <=500.`;
+const SYSTEM_PROMPT = `You create policy-compliant Huawei AppGallery metadata. Output ONLY valid JSON with exactly these fields: title, shortDescription, description, keywords, whatsNew. Never wrap JSON in markdown. Character limits are strict: title 2–64, shortDescription 1–80, description 5000–6000, keywords <=200, whatsNew <=500.`;
 
 export async function generateMetadata(apk: ParsedApk, locale = "en-US", customPrompt?: string | null): Promise<GeneratedMetadata> {
   const appName = apk.label || apk.packageName || "App";
@@ -49,7 +49,7 @@ Also produce a brand-first title, comma-separated lowercase keywords, and a conc
       model,
       messages: [
         { role: "system", content: SYSTEM_PROMPT },
-        { role: "user", content: attempt === 0 ? prompt : `${prompt}\n\nYour previous result violated a hard length/schema rule. Regenerate from scratch and verify character counts before returning JSON.` },
+        { role: "user", content: attempt === 0 ? prompt : `${prompt}\n\nYour previous result violated a hard length/schema rule. Regenerate from scratch and count every Unicode character, including spaces and punctuation. The description MUST be between 5,000 and 6,000 characters, never longer than 6,000. Verify every field before returning JSON.` },
       ],
       response_format: { type: "json_object" },
       temperature: 0.6,
@@ -64,14 +64,20 @@ Also produce a brand-first title, comma-separated lowercase keywords, and a conc
 export async function translateMetadata(source: GeneratedMetadata, fromLocale: string, toLocale: string): Promise<GeneratedMetadata> {
   if (fromLocale === toLocale) return source;
   const { client, model } = await getTextClient();
-  const completion = await client.chat.completions.create({
-    model,
-    messages: [
-      { role: "system", content: "Translate Huawei AppGallery metadata. Preserve the app name, ASO intent, factual meaning, and all hard character limits. Output JSON only with the same five fields." },
-      { role: "user", content: `Translate from ${fromLocale} to ${toLocale}. Required lengths: title 2–64; shortDescription <=80 including spaces; description 6000–8000; keywords <=200; whatsNew <=500. Do not shorten the full description below 6,000 characters.\n\n${JSON.stringify(source)}` },
-    ],
-    response_format: { type: "json_object" },
-    temperature: 0.3,
-  });
-  return GeneratedMetadataSchema.parse(JSON.parse(completion.choices[0]?.message?.content ?? "{}"));
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const completion = await client.chat.completions.create({
+      model,
+      messages: [
+        { role: "system", content: "Translate Huawei AppGallery metadata. Preserve the exact app name, ASO intent, and factual meaning. Output JSON only with the same five fields. Hard limits: title 2–64; shortDescription 1–80; description 5,000–6,000 Unicode characters; keywords <=200; whatsNew <=500." },
+        { role: "user", content: `Translate from ${fromLocale} to ${toLocale}. The translated description MUST be 5,000–6,000 characters including spaces and punctuation. Adapt the wording naturally to fit this range; never exceed 6,000. Count characters before responding. Keep the short description at 80 characters or fewer. ${attempt ? "The previous translation failed a hard length/schema check; regenerate it from scratch and verify every limit." : ""}\n\n${JSON.stringify(source)}` },
+      ],
+      response_format: { type: "json_object" },
+      temperature: 0.3,
+    });
+    try {
+      return GeneratedMetadataSchema.parse(JSON.parse(completion.choices[0]?.message?.content ?? "{}"));
+    } catch (error) { lastError = error; }
+  }
+  throw lastError;
 }
