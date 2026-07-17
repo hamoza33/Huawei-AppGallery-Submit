@@ -94,16 +94,13 @@ async function screenshot(page: Page, resultId: string, label: string) {
 
 async function fillFirst(scope: Page | Frame, selectors: string[], value: string) {
   for (const selector of selectors) {
-    const locator = scope.locator(selector).first();
-    if (await locator.count().catch(() => 0)) {
-      await locator.fill(value).catch(async () => {
-        await locator.evaluate((el, v) => {
-          const input = el as HTMLInputElement | HTMLTextAreaElement;
-          input.focus(); input.value = String(v);
-          input.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: String(v) }));
-          input.dispatchEvent(new Event("change", { bubbles: true }));
-        }, value);
-      });
+    const candidates = scope.locator(selector);
+    const count = await candidates.count().catch(() => 0);
+    for (let i = 0; i < count; i++) {
+      const locator = candidates.nth(i);
+      if (!(await locator.isVisible().catch(() => false))) continue;
+      const filled = await locator.fill(value).then(() => true).catch(() => false);
+      if (!filled) continue;
       await delay(400);
       return true;
     }
@@ -328,11 +325,22 @@ async function createAgcProjectAndApp(page: Page, resultId: string, packageName:
   });
   const appForm = await bestFrame(page, ["Package name", "Default language", "App name"], 45_000);
 
-  await fillFirst(appForm, ["input[placeholder^='Select a name']", "input[placeholder*='app name' i]", "input"], projectName);
-  const packageFilled = await fillFirst(appForm, ["input[placeholder='Enter 4 to 64 characters.']", "input[placeholder*='package' i]"], packageName);
+  const appNameFilled = await fillFirst(appForm, ['input[placeholder^="Select a name"]', 'input[placeholder*="app name" i]'], projectName);
+  if (!appNameFilled) throw new Error("Could not fill exact AGC app-name field.");
+  const packageFilled = await fillFirst(appForm, ['input[placeholder="Enter 4 to 64 characters."]', 'input[placeholder*="package" i]'], packageName);
   if (!packageFilled) throw new Error("Could not fill AGC package-name field.");
-  await selectElementOption(appForm, "#PubProAppSortCombo input, input[readonly]", /^Game$/i).catch(async () => clickUniqueText(appForm, /^Game$/i, "option"));
-  await selectElementOption(appForm, "#PubProDefaultLanguagetCombo input, input[readonly]", /^English \(US\)$/i).catch(async () => clickUniqueText(appForm, /^English \(US\)$/i, "option"));
+
+  const category = appForm.locator('input[placeholder="Select an app category."]:visible');
+  if (await category.count() !== 1) throw new Error(`Expected one visible AGC app-category dropdown, found ${await category.count()}.`);
+  await category.click();
+  await delay(500);
+  await clickExactVisibleTextAcrossFrames(page, "Game");
+
+  const language = appForm.locator('input[placeholder="Select a language."]:visible');
+  if (await language.count() !== 1) throw new Error(`Expected one visible AGC language dropdown, found ${await language.count()}.`);
+  await language.click();
+  await delay(500);
+  await clickExactVisibleTextAcrossFrames(page, "English (US)");
   await clickUniqueText(appForm, /^OK$/i, "button").catch(async () => appForm.locator("button#PubProDetermine").click());
   await delay(8000);
 
