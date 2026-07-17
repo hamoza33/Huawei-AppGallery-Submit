@@ -13,6 +13,31 @@ export const GeneratedMetadataSchema = z.object({
 });
 export type GeneratedMetadata = z.infer<typeof GeneratedMetadataSchema>;
 
+const DESCRIPTION_MIN = 4500;
+const DESCRIPTION_MAX = 5500;
+
+// Models occasionally disregard exact character ceilings. Keep the prompt and
+// retries, but enforce the Huawei-safe maximum deterministically before schema
+// validation. Prefer ending at a sentence; fall back to a word boundary.
+export function normalizeDescriptionLength(description: string): string {
+  const value = description.trim();
+  if (value.length <= DESCRIPTION_MAX) return value;
+  const window = value.slice(0, DESCRIPTION_MAX + 1);
+  const minimumBoundary = Math.max(DESCRIPTION_MIN, DESCRIPTION_MAX - 500);
+  const sentenceMatches = [...window.matchAll(/[.!?。！？](?=\s|$)/gu)];
+  const sentenceEnd = sentenceMatches.map((match) => (match.index ?? 0) + match[0].length).filter((end) => end >= minimumBoundary && end <= DESCRIPTION_MAX).pop();
+  if (sentenceEnd) return window.slice(0, sentenceEnd).trim();
+  const wordEnd = window.slice(0, DESCRIPTION_MAX + 1).search(/\s+\S*$/u);
+  const end = wordEnd >= minimumBoundary ? wordEnd : DESCRIPTION_MAX;
+  return window.slice(0, end).trim();
+}
+
+function parseGeneratedMetadata(content: string): GeneratedMetadata {
+  const parsed = JSON.parse(content) as Record<string, unknown>;
+  if (typeof parsed.description === "string") parsed.description = normalizeDescriptionLength(parsed.description);
+  return GeneratedMetadataSchema.parse(parsed);
+}
+
 export function descriptionPrompt(appName: string, locale: string, template: string): string {
   return renderPromptTemplate(template, { appName, locale });
 }
@@ -55,7 +80,7 @@ Also produce a brand-first title, comma-separated lowercase keywords, and a conc
       temperature: 0.6,
     });
     try {
-      return GeneratedMetadataSchema.parse(JSON.parse(completion.choices[0]?.message?.content ?? "{}"));
+      return parseGeneratedMetadata(completion.choices[0]?.message?.content ?? "{}");
     } catch (error) { lastError = error; }
   }
   throw lastError;
@@ -76,7 +101,7 @@ export async function translateMetadata(source: GeneratedMetadata, fromLocale: s
       temperature: 0.3,
     });
     try {
-      return GeneratedMetadataSchema.parse(JSON.parse(completion.choices[0]?.message?.content ?? "{}"));
+      return parseGeneratedMetadata(completion.choices[0]?.message?.content ?? "{}");
     } catch (error) { lastError = error; }
   }
   throw lastError;

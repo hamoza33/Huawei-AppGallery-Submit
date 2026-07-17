@@ -8,6 +8,21 @@ const POLL_MS = parseInt(process.env.WORKER_POLL_INTERVAL_MS || "5000", 10);
 const CLEANUP_INTERVAL_MS = parseInt(process.env.CLEANUP_INTERVAL_MS || "3600000", 10); // hourly
 let lastCleanup = 0;
 
+async function recoverInterruptedJobs() {
+  // This runs once when the sole worker process starts. Any RUNNING row belongs
+  // to the previous process and cannot still be executing, so recover it now.
+  const stale = await prisma.job.findMany({
+    where: { status: "RUNNING" },
+    select: { id: true, uploadId: true, kind: true },
+  });
+  if (!stale.length) return;
+  await prisma.job.updateMany({
+    where: { id: { in: stale.map((job) => job.id) } },
+    data: { status: "QUEUED", scheduledAt: new Date(), startedAt: null, finishedAt: null, errorMessage: "Recovered after worker interruption" },
+  });
+  console.log(`[worker] recovered ${stale.length} interrupted job(s): ${stale.map((job) => `${job.kind}:${job.uploadId}`).join(", ")}`);
+}
+
 async function maybeRunCleanup() {
   const now = Date.now();
   if (now - lastCleanup < CLEANUP_INTERVAL_MS) return;
@@ -70,6 +85,7 @@ async function processOneJob() {
 
 async function main() {
   console.log(`[worker] started, polling every ${POLL_MS}ms`);
+  await recoverInterruptedJobs();
   // eslint-disable-next-line no-constant-condition
   while (true) {
     try {
