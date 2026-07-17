@@ -24,7 +24,11 @@ export default async function DashboardPage() {
         <p className="mt-2 max-w-2xl text-white/90">{t("app.tagline")}</p>
       </section>
 
-      <section className="grid gap-4 sm:grid-cols-3">
+      <section className="grid gap-4 sm:grid-cols-4">
+        <Link href="/apps-ads" className="card transition-colors hover:border-brand">
+          <h3 className="font-semibold">Apps and Ads Creator →</h3>
+          <p className="mt-1 text-sm text-neutral-500">Create Huawei AGC apps and Ads units from package names.</p>
+        </Link>
         <Link href="/analyze" className="card transition-colors hover:border-brand">
           <h3 className="font-semibold">APK SDK Analyzer →</h3>
           <p className="mt-1 text-sm text-neutral-500">Upload any APK to list embedded SDKs and full app info.</p>

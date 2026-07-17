@@ -1,0 +1,112 @@
+"use client";
+import { useEffect, useMemo, useState } from "react";
+
+const AD_TYPES = ["Splash", "Banner", "Native", "Interstitial", "Rewarded", "Roll"] as const;
+type Mode = "APP_ONLY" | "ADS_ONLY" | "BOTH";
+
+type Result = {
+  id: string; packageName: string; projectName: string; status: string; step?: string | null;
+  agcAppId?: string | null; adsAppId?: string | null; adUnitIds?: Record<string, string> | null; errorMessage?: string | null;
+};
+type Run = { id: string; mode: Mode; packages: string[]; status: string; errorMessage?: string | null; createdAt: string; results: Result[] };
+
+type Settings = { fingerprint: string; texts: Record<(typeof AD_TYPES)[number], string> };
+
+export function AppsAdsCreator({ initialRuns }: { initialRuns: Run[] }) {
+  const [packages, setPackages] = useState("");
+  const [mode, setMode] = useState<Mode>("BOTH");
+  const [runs, setRuns] = useState<Run[]>(initialRuns);
+  const [settings, setSettings] = useState<Settings | null>(null);
+  const [savingSettings, setSavingSettings] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const active = useMemo(() => runs.some((r) => ["QUEUED", "RUNNING"].includes(r.status)), [runs]);
+
+  async function refreshRuns() {
+    const res = await fetch("/api/apps-ads/runs", { cache: "no-store" });
+    const data = await res.json();
+    if (res.ok) setRuns(data.runs);
+  }
+
+  useEffect(() => {
+    fetch("/api/apps-ads/settings").then((r) => r.json()).then(setSettings).catch(() => setError("Failed to load Apps and Ads settings"));
+  }, []);
+
+  useEffect(() => {
+    if (!active) return;
+    const timer = setInterval(refreshRuns, 5000);
+    return () => clearInterval(timer);
+  }, [active]);
+
+  async function createRun() {
+    setBusy(true); setError(null); setStatus(null);
+    try {
+      const res = await fetch("/api/apps-ads/runs", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ packages, mode }) });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Failed to create run");
+      setRuns((old) => [data.run, ...old]);
+      setPackages("");
+      setStatus("Queued. The worker will use the persistent Huawei browser session.");
+    } catch (e) { setError(e instanceof Error ? e.message : "Failed to create run"); }
+    finally { setBusy(false); }
+  }
+
+  async function saveSettings() {
+    if (!settings) return;
+    setSavingSettings(true); setError(null); setStatus(null);
+    try {
+      const res = await fetch("/api/apps-ads/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(settings) });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Failed to save settings");
+      setSettings(data); setStatus("Apps and Ads settings saved.");
+    } catch (e) { setError(e instanceof Error ? e.message : "Failed to save settings"); }
+    finally { setSavingSettings(false); }
+  }
+
+  return (
+    <div className="space-y-8">
+      <section className="card">
+        <h2 className="mb-1 text-lg font-semibold">Create apps and ads</h2>
+        <p className="mb-4 text-sm text-neutral-500">Enter one or more package names. The project/app name is derived from the segment after <code>com.</code>; for <code>com.mostersPressupAordMakeup31.hb3.huawei</code>, it becomes <code>mostersPressupAordMakeup31</code>.</p>
+        <label className="label">Package names</label>
+        <textarea className="input min-h-32 font-mono text-sm" value={packages} onChange={(e) => setPackages(e.target.value)} placeholder="com.exampleGame1.hb3.huawei&#10;com.exampleGame2.hb3.huawei" />
+        <div className="mt-4 grid gap-3 sm:grid-cols-3">
+          <ModeButton mode={mode} value="APP_ONLY" label="Create just the app" onClick={setMode} />
+          <ModeButton mode={mode} value="ADS_ONLY" label="Create just the ads" onClick={setMode} />
+          <ModeButton mode={mode} value="BOTH" label="Create app + ads" onClick={setMode} />
+        </div>
+        <button disabled={busy || !packages.trim()} onClick={createRun} className="btn btn-primary mt-4 disabled:opacity-50">{busy ? "Queueing…" : "Start Apps and Ads Creator"}</button>
+      </section>
+
+      <section className="card">
+        <h2 className="mb-1 text-lg font-semibold">Apps and Ads Creator settings</h2>
+        <p className="mb-4 text-sm text-neutral-500">Fingerprint and mandatory ad text placeholders are saved as editable settings and reused for every run.</p>
+        {!settings ? <p className="text-sm text-neutral-500">Loading settings…</p> : <div className="space-y-4">
+          <div><label className="label">SHA-256 fingerprint</label><input className="input font-mono text-xs" value={settings.fingerprint} onChange={(e) => setSettings({ ...settings, fingerprint: e.target.value })} /></div>
+          <div className="grid gap-4 sm:grid-cols-2">
+            {AD_TYPES.map((type) => <div key={type}><label className="label">{type} mandatory text</label><textarea className="input min-h-24 text-sm" value={settings.texts[type]} onChange={(e) => setSettings({ ...settings, texts: { ...settings.texts, [type]: e.target.value } })} /></div>)}
+          </div>
+          <button disabled={savingSettings} onClick={saveSettings} className="btn btn-secondary disabled:opacity-50">{savingSettings ? "Saving…" : "Save Apps and Ads settings"}</button>
+        </div>}
+      </section>
+
+      {error && <div className="rounded border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800 whitespace-pre-wrap">{error}</div>}
+      {status && <p className="text-sm text-green-600">{status}</p>}
+
+      <section className="card">
+        <div className="mb-4 flex items-center justify-between"><h2 className="text-lg font-semibold">Recent Apps and Ads runs</h2><button className="btn btn-secondary text-xs" onClick={refreshRuns}>Refresh</button></div>
+        {runs.length === 0 ? <p className="text-sm text-neutral-500">No runs yet.</p> : <div className="space-y-4">{runs.map((run) => <RunCard key={run.id} run={run} />)}</div>}
+      </section>
+    </div>
+  );
+}
+
+function ModeButton({ mode, value, label, onClick }: { mode: Mode; value: Mode; label: string; onClick: (m: Mode) => void }) {
+  return <button type="button" onClick={() => onClick(value)} className={`rounded-lg border px-4 py-3 text-left text-sm ${mode === value ? "border-brand bg-brand/10 text-brand" : "border-neutral-200 bg-white hover:border-brand"}`}>{label}</button>;
+}
+
+function RunCard({ run }: { run: Run }) {
+  return <div className="rounded-lg border border-neutral-200 p-4"><div className="mb-3 flex flex-wrap items-center gap-2"><span className="font-mono text-xs text-neutral-500">{run.id}</span><span className="rounded-full bg-neutral-100 px-2 py-0.5 text-xs">{run.mode}</span><span className="rounded-full bg-neutral-100 px-2 py-0.5 text-xs">{run.status}</span>{run.errorMessage && <span className="text-xs text-red-600">{run.errorMessage}</span>}</div><div className="overflow-x-auto"><table className="w-full text-sm"><thead className="text-left text-neutral-500"><tr><th className="py-2">Package</th><th className="py-2">Project/App</th><th className="py-2">Status</th><th className="py-2">Step</th><th className="py-2">Ad IDs</th></tr></thead><tbody>{run.results.map((r) => <tr key={r.id} className="border-t"><td className="py-2 font-mono text-xs">{r.packageName}</td><td className="py-2">{r.projectName}<div className="font-mono text-xs text-neutral-400">{r.agcAppId || ""}</div></td><td className="py-2">{r.status}{r.errorMessage && <div className="max-w-sm text-xs text-red-600">{r.errorMessage}</div>}</td><td className="py-2 text-xs text-neutral-500">{r.step || "—"}</td><td className="py-2">{r.adUnitIds ? <pre className="max-w-sm whitespace-pre-wrap rounded bg-neutral-50 p-2 text-xs">{JSON.stringify(r.adUnitIds, null, 2)}</pre> : "—"}</td></tr>)}</tbody></table></div></div>;
+}

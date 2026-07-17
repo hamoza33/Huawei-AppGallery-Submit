@@ -3,6 +3,7 @@
 import { prisma } from "../lib/db";
 import { runPreparationPipeline, publishApprovedUpload } from "../lib/workflow";
 import { cleanupExpiredAppGalleryApks } from "../lib/cleanup";
+import { processAppsAdsRun } from "../lib/apps-ads/runner";
 
 const POLL_MS = parseInt(process.env.WORKER_POLL_INTERVAL_MS || "5000", 10);
 const CLEANUP_INTERVAL_MS = parseInt(process.env.CLEANUP_INTERVAL_MS || "3600000", 10); // hourly
@@ -33,6 +34,30 @@ async function maybeRunCleanup() {
   } catch (err) {
     console.error("[worker] cleanup failed:", err);
   }
+}
+
+async function processOneAppsAdsRun() {
+  const run = await prisma.$transaction(async (tx) => {
+    const candidate = await tx.appsAdsRun.findFirst({
+      where: { status: "QUEUED" },
+      orderBy: { createdAt: "asc" },
+    });
+    if (!candidate) return null;
+    return tx.appsAdsRun.update({
+      where: { id: candidate.id },
+      data: { status: "RUNNING", startedAt: new Date(), errorMessage: null },
+    });
+  });
+  if (!run) return false;
+  try {
+    await processAppsAdsRun(run.id);
+  } catch (err) {
+    await prisma.appsAdsRun.update({
+      where: { id: run.id },
+      data: { status: "FAILED", finishedAt: new Date(), errorMessage: err instanceof Error ? err.message : String(err) },
+    });
+  }
+  return true;
 }
 
 async function processOneJob() {
@@ -90,7 +115,7 @@ async function main() {
   while (true) {
     try {
       await maybeRunCleanup();
-      const did = await processOneJob();
+      const did = (await processOneAppsAdsRun()) || (await processOneJob());
       if (!did) await new Promise((r) => setTimeout(r, POLL_MS));
     } catch (err) {
       console.error("[worker] tick failed:", err);

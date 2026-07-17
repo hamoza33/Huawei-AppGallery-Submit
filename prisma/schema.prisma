@@ -25,47 +25,47 @@ model HuaweiApp {
 
 // One APK upload + its end-to-end publishing pipeline.
 model Upload {
-  id          String   @id @default(cuid())
+  id          String     @id @default(cuid())
   huaweiAppId String?
   huaweiApp   HuaweiApp? @relation(fields: [huaweiAppId], references: [id], onDelete: SetNull)
 
   // Original APK file
-  filename    String
-  apkPath     String
-  apkSize     BigInt
-  apkSha256   String?
+  filename  String
+  apkPath   String
+  apkSize   BigInt
+  apkSha256 String?
 
   // Parsed APK metadata
-  packageName    String?
-  versionName    String?
-  versionCode    Int?
-  minSdkVersion  Int?
+  packageName      String?
+  versionName      String?
+  versionCode      Int?
+  minSdkVersion    Int?
   targetSdkVersion Int?
-  permissions    String[] @default([])
-  iconPath       String?
-  apkLabel       String?
+  permissions      String[] @default([])
+  iconPath         String?
+  apkLabel         String?
 
   // Generation options (chosen at upload time)
-  screenshotSource String  @default("vmos") // vmos | ai_openai | ai_gemini | template
-  metadataPrompt   String?                   // optional custom prompt to steer metadata
-  screenshotPrompt String?                   // optional custom prompt to steer screenshots
+  screenshotSource String   @default("vmos") // vmos | ai_openai | ai_gemini | template
+  metadataPrompt   String? // optional custom prompt to steer metadata
+  screenshotPrompt String? // optional custom prompt to steer screenshots
   metadataLocales  String[] @default(["en-US"]) // target store-listing languages selected for this upload
-  autoCreateApp    Boolean @default(false)   // APK-only flow: auto-resolve/create AGC app
+  autoCreateApp    Boolean  @default(false) // APK-only flow: auto-resolve/create AGC app
 
   // Pipeline state
-  status      UploadStatus @default(QUEUED)
-  currentStep String?
+  status       UploadStatus @default(QUEUED)
+  currentStep  String?
   errorMessage String?
-  progress    Int @default(0) // 0-100
+  progress     Int          @default(0) // 0-100
 
   // Approval gating
-  approvalRequired Boolean @default(true)
+  approvalRequired Boolean   @default(true)
   approvedAt       DateTime?
   approvedBy       String?
 
   // Huawei review
   huaweiReleaseId   String?
-  huaweiReleaseType Int @default(1) // 1 = release on approval
+  huaweiReleaseType Int     @default(1) // 1 = release on approval
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -93,16 +93,16 @@ enum UploadStatus {
 
 // Per-language metadata (title, description, etc.)
 model Localization {
-  id        String  @id @default(cuid())
-  uploadId  String
-  upload    Upload  @relation(fields: [uploadId], references: [id], onDelete: Cascade)
+  id       String @id @default(cuid())
+  uploadId String
+  upload   Upload @relation(fields: [uploadId], references: [id], onDelete: Cascade)
 
-  locale       String // BCP-47 e.g. "en-US", "zh-CN", "ar-EG"
-  title        String
+  locale           String // BCP-47 e.g. "en-US", "zh-CN", "ar-EG"
+  title            String
   shortDescription String
-  description  String
-  keywords     String?
-  whatsNew     String?
+  description      String
+  keywords         String?
+  whatsNew         String?
 
   // Huawei status flags
   uploadedToHuaweiAt DateTime?
@@ -114,16 +114,16 @@ model Localization {
 }
 
 model Screenshot {
-  id        String @id @default(cuid())
-  uploadId  String
-  upload    Upload @relation(fields: [uploadId], references: [id], onDelete: Cascade)
+  id       String @id @default(cuid())
+  uploadId String
+  upload   Upload @relation(fields: [uploadId], references: [id], onDelete: Cascade)
 
-  locale    String  @default("en-US")
-  path      String
-  width     Int
-  height    Int
-  ordering  Int     @default(0)
-  source    String  @default("template") // "emulator" | "template" | "ai"
+  locale   String @default("en-US")
+  path     String
+  width    Int
+  height   Int
+  ordering Int    @default(0)
+  source   String @default("template") // "emulator" | "template" | "ai"
 
   uploadedToHuaweiAt DateTime?
 
@@ -132,19 +132,19 @@ model Screenshot {
 
 // Background processing job (one row per workflow step)
 model Job {
-  id        String   @id @default(cuid())
-  uploadId  String
-  upload    Upload   @relation(fields: [uploadId], references: [id], onDelete: Cascade)
+  id       String @id @default(cuid())
+  uploadId String
+  upload   Upload @relation(fields: [uploadId], references: [id], onDelete: Cascade)
 
-  kind      JobKind
-  status    JobStatus @default(QUEUED)
-  attempts  Int      @default(0)
-  maxAttempts Int    @default(3)
-  payload   Json?
-  result    Json?
+  kind         JobKind
+  status       JobStatus @default(QUEUED)
+  attempts     Int       @default(0)
+  maxAttempts  Int       @default(3)
+  payload      Json?
+  result       Json?
   errorMessage String?
 
-  scheduledAt DateTime @default(now())
+  scheduledAt DateTime  @default(now())
   startedAt   DateTime?
   finishedAt  DateTime?
 
@@ -172,9 +172,9 @@ enum JobStatus {
 
 // Audit log for an upload's lifecycle (visible in UI)
 model UploadEvent {
-  id        String   @id @default(cuid())
-  uploadId  String
-  upload    Upload   @relation(fields: [uploadId], references: [id], onDelete: Cascade)
+  id       String @id @default(cuid())
+  uploadId String
+  upload   Upload @relation(fields: [uploadId], references: [id], onDelete: Cascade)
 
   level     String   @default("info") // info | warn | error
   message   String
@@ -186,38 +186,38 @@ model UploadEvent {
 
 // Standalone APK analysis (SDK detection + full info) — independent of publishing.
 model ApkAnalysis {
-  id          String   @id @default(cuid())
-  source      String   @default("upload") // upload | appgallery
-  filename    String
-  apkPath     String?
-  apkSize     BigInt?
-  packageName String?
-  versionName String?
-  versionCode Int?
+  id               String   @id @default(cuid())
+  source           String   @default("upload") // upload | appgallery
+  filename         String
+  apkPath          String?
+  apkSize          BigInt?
+  packageName      String?
+  versionName      String?
+  versionCode      Int?
   minSdkVersion    Int?
   targetSdkVersion Int?
-  label       String?
-  iconPath    String?
-  permissions String[] @default([])
-  sdks        Json? // detected third-party SDKs [{ name, category, evidence }]
-  details     Json? // full parsed info dump
-  createdAt   DateTime @default(now())
+  label            String?
+  iconPath         String?
+  permissions      String[] @default([])
+  sdks             Json? // detected third-party SDKs [{ name, category, evidence }]
+  details          Json? // full parsed info dump
+  createdAt        DateTime @default(now())
 }
 
 // A request to fetch/download an app's APK + info from a public AppGallery link.
 model AppGalleryFetch {
-  id           String   @id @default(cuid())
-  sourceUrl    String
-  appStoreId   String? // C-id e.g. C115313535
-  packageName  String?
-  appName      String?
-  versionName  String?
-  versionCode  Int?
-  developer    String?
-  iconUrl      String?
-  description  String?
-  apkPath      String? // local path if the binary was downloaded
-  apkSize      BigInt?
+  id          String  @id @default(cuid())
+  sourceUrl   String
+  appStoreId  String? // C-id e.g. C115313535
+  packageName String?
+  appName     String?
+  versionName String?
+  versionCode Int?
+  developer   String?
+  iconUrl     String?
+  description String?
+  apkPath     String? // local path if the binary was downloaded
+  apkSize     BigInt?
 
   // APK analysis (populated after download)
   minSdkVersion    Int?
@@ -228,7 +228,7 @@ model AppGalleryFetch {
   fileCount        Int?
   sdks             Json? // detected third-party SDKs [{ name, category, evidence }]
 
-  status       String   @default("PENDING") // PENDING | INFO_ONLY | DOWNLOADED | FAILED
+  status       String  @default("PENDING") // PENDING | INFO_ONLY | DOWNLOADED | FAILED
   errorMessage String?
   rawDetail    Json?
 
@@ -237,7 +237,7 @@ model AppGalleryFetch {
   downloadedByUserAt DateTime?
   apkDeletedAt       DateTime? // set when the file was auto-removed to free space
 
-  createdAt    DateTime @default(now())
+  createdAt DateTime @default(now())
 }
 
 // Key-value settings (HUAWEI creds masked in UI; secrets sourced from env in prod)
@@ -245,4 +245,62 @@ model Setting {
   key       String   @id
   value     String
   updatedAt DateTime @updatedAt
+}
+
+// Durable workflow for the standalone Apps and Ads Creator feature.
+model AppsAdsRun {
+  id           String           @id @default(cuid())
+  mode         AppsAdsRunMode
+  packages     String[]
+  status       AppsAdsRunStatus @default(QUEUED)
+  errorMessage String?
+  startedAt    DateTime?
+  finishedAt   DateTime?
+  createdAt    DateTime         @default(now())
+  updatedAt    DateTime         @updatedAt
+
+  results AppsAdsResult[]
+
+  @@index([status, createdAt])
+}
+
+model AppsAdsResult {
+  id           String              @id @default(cuid())
+  runId        String
+  run          AppsAdsRun          @relation(fields: [runId], references: [id], onDelete: Cascade)
+  packageName  String
+  projectName  String
+  status       AppsAdsResultStatus @default(PENDING)
+  step         String?
+  agcProjectId String?
+  agcAppId     String?
+  adsAppId     String?
+  adUnitIds    Json?
+  errorMessage String?
+  createdAt    DateTime            @default(now())
+  updatedAt    DateTime            @updatedAt
+
+  @@index([runId])
+  @@index([packageName])
+}
+
+enum AppsAdsRunMode {
+  APP_ONLY
+  ADS_ONLY
+  BOTH
+}
+
+enum AppsAdsRunStatus {
+  QUEUED
+  RUNNING
+  SUCCEEDED
+  PARTIAL
+  FAILED
+}
+
+enum AppsAdsResultStatus {
+  PENDING
+  RUNNING
+  SUCCEEDED
+  FAILED
 }
