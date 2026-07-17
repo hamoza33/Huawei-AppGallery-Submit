@@ -114,19 +114,28 @@ async function fillFirst(scope: Page | Frame, selectors: string[], value: string
 async function clickUniqueText(scope: Page | Frame, text: string | RegExp, role: "button" | "option" | "any" = "any") {
   const source = typeof text === "string" ? `^${text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$` : text.source;
   const flags = typeof text === "string" ? "i" : text.flags.includes("i") ? text.flags : `${text.flags}i`;
-  const result = await scope.evaluate(({ source, flags, role }) => {
-    const re = new RegExp(source, flags);
-    const visible = (el: Element) => {
-      const r = el.getBoundingClientRect(); const s = getComputedStyle(el);
-      return r.width > 0 && r.height > 0 && s.display !== "none" && s.visibility !== "hidden";
-    };
-    const selector = role === "button" ? "button,a,[role=button]" : role === "option" ? ".el-select-dropdown__item,li[role=option],div[role=option]" : "button,a,[role=button],.el-select-dropdown__item,li[role=option],div[role=option],label";
-    const items = [...document.querySelectorAll(selector)].filter(visible).filter((el) => re.test((el.textContent || "").trim().replace(/\s+/g, " ")));
-    if (items.length !== 1) return { ok: false, count: items.length, labels: items.slice(0, 20).map((el) => (el.textContent || "").trim().replace(/\s+/g, " ")) };
-    (items[0] as HTMLElement).click();
-    return { ok: true, count: 1, labels: [] };
-  }, { source, flags, role });
-  if (!result.ok) throw new Error(`Expected one ${role} ${text.toString()}, found ${result.count}: ${result.labels.join(" | ")}`);
+  const re = new RegExp(source, flags);
+  const selector = role === "button"
+    ? "button,a,[role=button]"
+    : role === "option"
+      ? ".el-select-dropdown__item,li[role=option],div[role=option]"
+      : "button,a,[role=button],.el-select-dropdown__item,li[role=option],div[role=option],label";
+  const candidates = scope.locator(selector);
+  const labels: string[] = [];
+  const matches: Array<ReturnType<typeof candidates.nth>> = [];
+  const count = await candidates.count();
+  for (let i = 0; i < count; i++) {
+    const candidate = candidates.nth(i);
+    if (!(await candidate.isVisible().catch(() => false))) continue;
+    const label = (await candidate.innerText().catch(() => "")).trim().replace(/\s+/g, " ");
+    // RegExp.test with a global expression is stateful; reset before each test.
+    re.lastIndex = 0;
+    if (!re.test(label)) continue;
+    labels.push(label);
+    matches.push(candidate);
+  }
+  if (matches.length !== 1) throw new Error(`Expected one ${role} ${text.toString()}, found ${matches.length}: ${labels.slice(0, 20).join(" | ")}`);
+  await matches[0].click();
   await delay(800);
 }
 
@@ -231,23 +240,21 @@ function rowMatchesAdType(row: JsonObject, type: AdUnitType) {
 }
 
 async function openExistingProjectByExactName(scope: Page | Frame, projectName: string): Promise<boolean> {
-  const clicked = await scope.evaluate((name) => {
-    const visible = (el: Element) => {
-      const r = el.getBoundingClientRect(); const s = getComputedStyle(el);
-      return r.width > 0 && r.height > 0 && s.display !== "none" && s.visibility !== "hidden";
-    };
-    const candidates = [...document.querySelectorAll("a,button,[role=button],tr,.project-card,.project-item")].filter(visible);
-    const exact = candidates.filter((el) => {
-      const text = (el.textContent || "").trim().replace(/\s+/g, " ");
-      return text === name || text.split(/\s+/).includes(name) || text.includes(`${name} `);
-    });
-    if (exact.length < 1) return false;
-    const clickable = exact.find((el) => ["A", "BUTTON"].includes(el.tagName) || el.getAttribute("role") === "button") || exact[0];
-    (clickable as HTMLElement).click();
+  // Keep this DOM work in Playwright locators. Passing nested TS functions to
+  // page.evaluate through tsx/esbuild can inject its private `__name` helper,
+  // which does not exist inside Chromium's page context.
+  const candidates = scope.locator("a,button,[role=button],tr,.project-card,.project-item").filter({ hasText: projectName });
+  const count = await candidates.count();
+  for (let i = 0; i < count; i++) {
+    const candidate = candidates.nth(i);
+    if (!(await candidate.isVisible().catch(() => false))) continue;
+    const text = (await candidate.innerText().catch(() => "")).trim().replace(/\s+/g, " ");
+    if (text !== projectName && !text.split(/\s+/).includes(projectName) && !text.includes(`${projectName} `)) continue;
+    await candidate.click();
+    await delay(3500);
     return true;
-  }, projectName).catch(() => false);
-  if (clicked) await delay(3500);
-  return clicked;
+  }
+  return false;
 }
 
 async function verifyAgcAppByPackage(resultId: string, page: Page, packageName: string, projectName: string, source: VerifiedAgcApp["source"] = "existing", projectId?: string): Promise<VerifiedAgcApp> {
