@@ -270,7 +270,9 @@ async function createAgcProjectAndApp(page: Page, resultId: string, packageName:
   await delay(4000);
 
   let projectId: string | undefined;
-  const projectFrame = await bestFrame(page, ["Add Project", "My projects", "My Projects"], 60_000);
+  // Huawei currently renders the card as “Add project” (lowercase p).
+  // Include another stable page marker so frame discovery is not coupled to capitalization.
+  const projectFrame = await bestFrame(page, ["Add project", "Add Project", "About projects", "My projects", "My Projects"], 60_000);
   const reusedProject = await openExistingProjectByExactName(projectFrame, projectName);
 
   if (reusedProject) {
