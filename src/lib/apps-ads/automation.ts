@@ -139,6 +139,21 @@ async function clickUniqueText(scope: Page | Frame, text: string | RegExp, role:
   await delay(800);
 }
 
+async function clickExactVisibleTextAcrossFrames(page: Page, text: string) {
+  const matches: Array<{ locator: ReturnType<Page["getByText"]>; frameUrl: string }> = [];
+  for (const frame of page.frames()) {
+    const candidates = frame.getByText(text, { exact: true });
+    const count = await candidates.count();
+    for (let i = 0; i < count; i++) {
+      const locator = candidates.nth(i);
+      if (await locator.isVisible().catch(() => false)) matches.push({ locator, frameUrl: frame.url() });
+    }
+  }
+  if (matches.length !== 1) throw new Error(`Expected one visible exact text ${text}, found ${matches.length}: ${matches.map((m) => m.frameUrl).join(" | ")}`);
+  await matches[0].locator.click();
+  await delay(800);
+}
+
 async function selectElementOption(scope: Page | Frame, triggerSelector: string, optionText: string | RegExp, filter?: string, waitAfterFilterMs = 800) {
   const trigger = scope.locator(triggerSelector).first();
   await trigger.waitFor({ state: "visible", timeout: 20_000 });
@@ -306,8 +321,11 @@ async function createAgcProjectAndApp(page: Page, resultId: string, packageName:
   }
 
   await updateResult(resultId, { step: "Opening in-project Add app form" });
-  let addAppFrame = await bestFrame(page, ["Add app", "Add App", "Project settings"], 45_000);
-  await clickUniqueText(addAppFrame, /^Add app$/i, "button").catch(async () => clickUniqueText(addAppFrame, /^Add App$/i, "button"));
+  const addAppFrame = await bestFrame(page, ["Add app", "Add App", "Project settings"], 45_000);
+  await clickUniqueText(addAppFrame, /^Add app$/i, "button").catch(async () => {
+    // Current AGC renders the blue Add app action without an accessible button role.
+    await clickExactVisibleTextAcrossFrames(page, "Add app");
+  });
   const appForm = await bestFrame(page, ["Package name", "Default language", "App name"], 45_000);
 
   await fillFirst(appForm, ["input[placeholder^='Select a name']", "input[placeholder*='app name' i]", "input"], projectName);
