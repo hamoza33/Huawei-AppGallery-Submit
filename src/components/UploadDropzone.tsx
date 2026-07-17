@@ -24,7 +24,7 @@ export function UploadDropzone({ apps }: { apps: AppOption[] }) {
   const router = useRouter();
   const inputRef = useRef<HTMLInputElement>(null);
   const [selectedAppId, setSelectedAppId] = useState("");
-  const [screenshotSource, setScreenshotSource] = useState("vmos");
+  const [screenshotSource, setScreenshotSource] = useState("ai_openai");
   const [metadataPrompt, setMetadataPrompt] = useState("");
   const [screenshotPrompt, setScreenshotPrompt] = useState("");
   const [metadataLocales, setMetadataLocales] = useState<string[]>(TARGET_LOCALES.map((locale) => locale.bcp47));

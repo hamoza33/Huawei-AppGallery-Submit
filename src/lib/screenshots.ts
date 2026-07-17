@@ -14,6 +14,7 @@ import sharp from "sharp";
 import type { ParsedApk } from "./apk-parser";
 import { runAppetizeScreenshots } from "./appetize";
 import { runVmosCloudScreenshots } from "./vmoscloud-screenshots";
+import { generateAiScreenshots } from "./ai-screenshots";
 
 export type ScreenshotSource = "emulator" | "template" | "ai";
 
@@ -123,19 +124,20 @@ export async function generateScreenshots(
 
   // ---- AI providers ----
   if (source === "ai_openai" || source === "ai_gemini") {
-    const { generateAiScreenshots } = await import("./ai-screenshots");
     try {
       const shots = await generateAiScreenshots(apk, outDir, taglines, {
         provider: source,
         customPrompt: opts?.customPrompt,
         onProgress: opts?.onProgress,
       });
-      if (shots.length > 0) return shots;
-      if (opts?.onProgress) await opts.onProgress("AI generation produced no images; using templates");
+      if (shots.length === 4) return shots;
+      throw new Error(`DuckCoding generated only ${shots.length}/4 screenshots; refusing an incomplete campaign`);
     } catch (err) {
-      console.warn("AI screenshot generation failed, falling back to templates:", err);
+      const message = `DuckCoding screenshot generation failed: ${(err as Error).message}`;
+      console.warn(message);
+      if (opts?.onProgress) await opts.onProgress(message);
+      throw new Error(message);
     }
-    return generateTemplateScreenshots(apk, outDir, taglines);
   }
 
   // ---- Explicit template choice ----

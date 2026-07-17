@@ -241,7 +241,7 @@ export async function stepGenerateScreenshots(uploadId: string) {
 // ---------------------- Step 5: Mark ready for review ----------------------
 
 export async function stepReadyForReview(uploadId: string) {
-  await setStatus(uploadId, { status: "PENDING_REVIEW", currentStep: "pending-review", progress: 85 });
+  await setStatus(uploadId, { status: "PENDING_REVIEW", currentStep: "pending-review", progress: 85, errorMessage: null });
   await logEvent(uploadId, "info", "Ready for user review");
 }
 
