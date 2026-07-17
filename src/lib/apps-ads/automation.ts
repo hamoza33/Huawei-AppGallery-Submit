@@ -340,13 +340,13 @@ async function createAgcProjectAndApp(page: Page, resultId: string, packageName:
 
   const category = appForm.locator("#PubProAppSortCombo");
   if (await category.count() !== 1) throw new Error(`Expected exact #PubProAppSortCombo, found ${await category.count()}.`);
-  await category.click();
+  await category.click({ force: true });
   await delay(500);
   await clickExactVisibleTextAcrossFrames(page, "Game");
 
   const language = appForm.locator("#PubProDefaultLanguagetCombo");
   if (await language.count() !== 1) throw new Error(`Expected exact #PubProDefaultLanguagetCombo, found ${await language.count()}.`);
-  await language.click();
+  await language.click({ force: true });
   await delay(500);
   await clickExactVisibleTextAcrossFrames(page, "English (US)");
   await clickUniqueText(appForm, /^OK$/i, "button").catch(async () => appForm.locator("button#PubProDetermine").click());
