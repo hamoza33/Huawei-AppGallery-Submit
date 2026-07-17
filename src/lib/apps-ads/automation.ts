@@ -380,7 +380,9 @@ async function importAdsApp(page: Page, resultId: string, verified: VerifiedAgcA
   const inputCount = await appInput.count();
   if (inputCount !== 1) throw new Error(`Publisher Add app expected one filterable App name input, found ${inputCount}.`);
   await appInput.click();
-  await appInput.fill(verified.projectName);
+  // Element Plus remote search listens to real keyboard input; fill() alone
+  // updates the value but does not consistently dispatch its debounced query.
+  await appInput.pressSequentially(verified.projectName, { delay: 80 });
   await delay(5500);
   // The import form labels options as exact app-name(package), unlike the
   // ad-unit wizard which labels them app-name(APK)App-ID.
@@ -469,7 +471,7 @@ async function pickAdsAppInWizard(page: Page, verified: VerifiedAgcApp) {
   const appInput = page.locator("input.el-select__input").first();
   await appInput.waitFor({ state: "visible", timeout: 20_000 });
   await appInput.click();
-  await appInput.fill(verified.projectName);
+  await appInput.pressSequentially(verified.projectName, { delay: 80 });
   await delay(5500);
   const exactOption = page.locator(".el-select-dropdown__item").filter({ hasText: new RegExp(`^${verified.projectName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\(APK\\)${verified.agcAppId}$`) });
   const count = await exactOption.count();
