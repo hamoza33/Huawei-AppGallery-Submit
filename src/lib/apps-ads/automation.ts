@@ -371,6 +371,25 @@ async function findAdsMedia(page: Page, verified: VerifiedAgcApp): Promise<Verif
   return { label: `${verified.projectName}(APK)${verified.agcAppId}`, siteId, media: matches[0], source: "existing" };
 }
 
+async function findAdsMediaInUi(page: Page, verified: VerifiedAgcApp): Promise<VerifiedAdsApp | null> {
+  await page.goto(ADS_APPS_URL, { waitUntil: "domcontentloaded", timeout: 40_000 });
+  await delay(2500);
+  const search = page.locator('input[placeholder="Search by app name, app ID, or ad unit ID"]');
+  if (await search.count() !== 1) return null;
+  await search.fill(verified.projectName);
+  await search.press("Enter");
+  await delay(1800);
+  const body = await page.locator("body").innerText().catch(() => "");
+  if (!body.includes(verified.projectName) || !body.includes(verified.agcAppId)) return null;
+  const add = page.getByRole("button", { name: "Add ad unit", exact: true });
+  if (await add.count() !== 1) return null;
+  await add.click();
+  await delay(1000);
+  const siteId = new URL(page.url()).hash.match(/[?&]siteId=(\d+)/)?.[1];
+  if (!siteId) return null;
+  return { label: `${verified.projectName}(APK)${verified.agcAppId}`, siteId, media: { siteId, appId: verified.agcAppId, appName: verified.projectName }, source: "existing" };
+}
+
 async function importAdsApp(page: Page, resultId: string, verified: VerifiedAgcApp, settings: AppsAdsSettings): Promise<VerifiedAdsApp> {
   await updateResult(resultId, { step: "Importing exact app into Publisher Center" });
   await page.goto(ADS_ADD_APP_URL, { waitUntil: "domcontentloaded", timeout: 40_000 });
@@ -419,7 +438,7 @@ async function importAdsApp(page: Page, resultId: string, verified: VerifiedAgcA
   await submitResponse;
   await delay(6000);
 
-  const imported = await findAdsMedia(page, verified);
+  const imported = await findAdsMedia(page, verified) || await findAdsMediaInUi(page, verified);
   if (!imported) {
     await screenshot(page, resultId, "ads-import-not-verified");
     throw new Error(`Submitted Publisher Center import for ${verified.projectName}, but exact media could not be verified afterwards.`);
@@ -432,7 +451,7 @@ async function ensureAdsApp(page: Page, resultId: string, verified: VerifiedAgcA
   await updateResult(resultId, { step: "Opening Publisher Center app management" });
   await ensureLoggedIn(page, ADS_APPS_URL);
   await delay(4000);
-  const existing = await findAdsMedia(page, verified);
+  const existing = await findAdsMedia(page, verified) || await findAdsMediaInUi(page, verified);
   if (existing) {
     await updateResult(resultId, { adsAppId: existing.siteId, step: `Reusing Publisher media ${existing.siteId}` });
     return existing;
