@@ -244,7 +244,7 @@ function getAdType(row: JsonObject): string {
   return "";
 }
 
-const AD_TYPE_CODES: Record<AdUnitType, string> = { Splash: "1", Banner: "8", Native: "3", Interstitial: "2", Rewarded: "7", Roll: "60" };
+const AD_TYPE_CODES: Record<AdUnitType, string> = { Splash: "1", Banner: "8", Native: "3", Interstitial: "12", Rewarded: "7", Roll: "60" };
 
 function rowMatchesAdType(row: JsonObject, type: AdUnitType) {
   const value = getAdType(row).toLowerCase();
