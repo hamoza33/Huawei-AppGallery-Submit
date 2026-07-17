@@ -1,5 +1,5 @@
 "use client";
-import { useState, useRef } from "react";
+import { useEffect, useState, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { DEFAULT_LOCALE, TARGET_LOCALES } from "@/lib/locales";
 
@@ -11,10 +11,11 @@ interface AppOption {
 
 const SCREENSHOT_SOURCES: Array<{ value: string; label: string; hint: string }> = [
   { value: "vmos", label: "VMOS emulator (real device)", hint: "Installs the APK on a cloud Android device and captures real screens from different stages." },
-  { value: "ai_openai", label: "AI · ChatGPT (OpenAI gpt-image)", hint: "Generates store screenshots with OpenAI's gpt-image models (choose gpt-image-1 / gpt-image-2 in Settings). Prompts auto-built from the APK." },
-  { value: "ai_gemini", label: "AI · nano banana (Gemini 2.5 Flash Image)", hint: "Generates store screenshots with Google's nano banana model." },
+  { value: "ai_openai", label: "AI · DuckCoding (gpt-image-2)", hint: "Generates exactly four consistent ASO screenshots. Each new frame uses the preceding frame as its visual reference." },
   { value: "template", label: "Template (icon + tagline)", hint: "Fast deterministic mockups using the app icon and generated taglines." },
 ];
+
+const LOCALE_STORAGE_KEY = "huawei.metadataLocales";
 
 const CHUNK_SIZE = 5 * 1024 * 1024; // 5 MB per chunk
 const MAX_CONCURRENT = 4; // parallel chunk uploads
@@ -27,10 +28,26 @@ export function UploadDropzone({ apps }: { apps: AppOption[] }) {
   const [metadataPrompt, setMetadataPrompt] = useState("");
   const [screenshotPrompt, setScreenshotPrompt] = useState("");
   const [metadataLocales, setMetadataLocales] = useState<string[]>(TARGET_LOCALES.map((locale) => locale.bcp47));
+  const [localeSearch, setLocaleSearch] = useState("");
   const [isUploading, setIsUploading] = useState(false);
   const [progress, setProgress] = useState(0);
   const [uploadPhase, setUploadPhase] = useState("");
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(LOCALE_STORAGE_KEY) || "null");
+      if (Array.isArray(saved)) {
+        const allowed = new Set(TARGET_LOCALES.map((locale) => locale.bcp47));
+        const valid = saved.filter((value): value is string => typeof value === "string" && allowed.has(value as typeof TARGET_LOCALES[number]["bcp47"]));
+        setMetadataLocales(Array.from(new Set([DEFAULT_LOCALE, ...valid])));
+      }
+    } catch { /* ignore invalid browser storage */ }
+  }, []);
+
+  useEffect(() => {
+    localStorage.setItem(LOCALE_STORAGE_KEY, JSON.stringify(metadataLocales));
+  }, [metadataLocales]);
 
   async function handleFile(file: File) {
     setError(null);
@@ -171,8 +188,11 @@ export function UploadDropzone({ apps }: { apps: AppOption[] }) {
   }
 
   const activeHint = SCREENSHOT_SOURCES.find((s) => s.value === screenshotSource)?.hint;
-  const isAi = screenshotSource === "ai_openai" || screenshotSource === "ai_gemini";
+  const isAi = screenshotSource === "ai_openai";
   const selectedLocaleCount = metadataLocales.length;
+  const visibleLocales = TARGET_LOCALES.filter((locale) =>
+    `${locale.label} ${locale.bcp47}`.toLowerCase().includes(localeSearch.trim().toLowerCase()),
+  );
 
   function toggleLocale(locale: string) {
     if (locale === DEFAULT_LOCALE) return;
@@ -238,28 +258,28 @@ export function UploadDropzone({ apps }: { apps: AppOption[] }) {
       )}
 
       <div>
-        <label className="label">Metadata languages</label>
-        <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-          {TARGET_LOCALES.map((locale) => (
-            <label
-              key={locale.bcp47}
-              className="flex items-center gap-2 rounded-md border border-neutral-200 px-3 py-2 text-sm"
-            >
-              <input
-                type="checkbox"
-                checked={metadataLocales.includes(locale.bcp47)}
-                disabled={locale.bcp47 === DEFAULT_LOCALE}
-                onChange={() => toggleLocale(locale.bcp47)}
-              />
-              <span>
-                {locale.label} <span className="text-xs text-neutral-400">{locale.bcp47}</span>
-              </span>
-            </label>
-          ))}
-        </div>
-        <p className="mt-1 text-xs text-neutral-500">
-          {selectedLocaleCount} language{selectedLocaleCount === 1 ? "" : "s"} will be generated and uploaded. English is always included as the default listing.
-        </p>
+        <label className="label">Huawei AppGallery languages</label>
+        <details className="rounded-md border border-neutral-200 bg-white">
+          <summary className="cursor-pointer select-none px-3 py-2 text-sm font-medium">
+            {selectedLocaleCount} language{selectedLocaleCount === 1 ? "" : "s"} selected
+          </summary>
+          <div className="border-t border-neutral-200 p-3">
+            <input className="input mb-2" value={localeSearch} onChange={(e) => setLocaleSearch(e.target.value)} placeholder="Search Huawei languages…" />
+            <div className="mb-2 flex gap-2">
+              <button type="button" className="btn btn-secondary text-xs" onClick={() => setMetadataLocales(TARGET_LOCALES.map((locale) => locale.bcp47))}>Select all</button>
+              <button type="button" className="btn btn-secondary text-xs" onClick={() => setMetadataLocales([DEFAULT_LOCALE])}>Clear optional</button>
+            </div>
+            <div className="max-h-72 overflow-y-auto rounded border border-neutral-100">
+              {visibleLocales.map((locale) => (
+                <label key={locale.bcp47} className="flex items-center gap-2 border-b border-neutral-100 px-3 py-2 text-sm last:border-0 hover:bg-neutral-50">
+                  <input type="checkbox" checked={metadataLocales.includes(locale.bcp47)} disabled={locale.bcp47 === DEFAULT_LOCALE} onChange={() => toggleLocale(locale.bcp47)} />
+                  <span className="flex-1">{locale.label}</span><span className="font-mono text-xs text-neutral-400">{locale.bcp47}</span>
+                </label>
+              ))}
+            </div>
+          </div>
+        </details>
+        <p className="mt-1 text-xs text-neutral-500">Your selection is saved in this browser and restored after reload. English (US) remains the required default listing.</p>
       </div>
 
       <div>

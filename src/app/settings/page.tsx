@@ -23,7 +23,8 @@ export default async function SettingsPage() {
 
   const hasCreds =
     !!process.env.HUAWEI_AGC_CLIENT_ID && !!process.env.HUAWEI_AGC_CLIENT_SECRET;
-  const hasOpenai = !!process.env.OPENAI_API_KEY;
+  const hasDuckcodingText = !!process.env.DUCKCODING_TEXT_API_KEY;
+  const hasDuckcodingImage = !!process.env.DUCKCODING_IMAGE_API_KEY;
   const hasAppetize = !!process.env.APPETIZE_API_TOKEN;
 
   return (
@@ -31,8 +32,8 @@ export default async function SettingsPage() {
       <section className="card">
         <h2 className="mb-1 text-lg font-semibold">AI models</h2>
         <p className="mb-4 text-sm text-neutral-500">
-          Choose which provider/model generates your text (metadata) and images (screenshots), and
-          manage API keys for OpenAI, DeepSeek, and Gemini.
+          DuckCoding generates Huawei ASO metadata and a consistent four-image screenshot campaign.
+          Configure separate text and image keys and change either model when needed.
         </p>
         <AiSettingsForm />
       </section>
@@ -52,7 +53,8 @@ export default async function SettingsPage() {
         <h2 className="mb-4 text-lg font-semibold">API credentials</h2>
         <ul className="space-y-2 text-sm">
           <CredRow ok={hasCreds} label="Huawei AppGallery Connect API (CLIENT_ID + SECRET)" />
-          <CredRow ok={hasOpenai} label="OpenAI API key (metadata + translation)" />
+          <CredRow ok={hasDuckcodingText} label="DuckCoding text key (or saved in AI settings)" />
+          <CredRow ok={hasDuckcodingImage} label="DuckCoding image key (or saved in AI settings)" />
           <CredRow ok={hasAppetize} label="Appetize.io token (optional, real screenshots)" />
         </ul>
         <p className="mt-3 text-xs text-neutral-500">
