@@ -37,23 +37,24 @@ async function maybeRunCleanup() {
 }
 
 async function processOneAppsAdsRun() {
-  const run = await prisma.$transaction(async (tx) => {
-    const candidate = await tx.appsAdsRun.findFirst({
-      where: { status: "QUEUED" },
-      orderBy: { createdAt: "asc" },
-    });
-    if (!candidate) return null;
-    return tx.appsAdsRun.update({
-      where: { id: candidate.id },
-      data: { status: "RUNNING", startedAt: new Date(), errorMessage: null },
-    });
+  const candidate = await prisma.appsAdsRun.findFirst({
+    where: { status: "QUEUED" },
+    orderBy: { createdAt: "asc" },
+    select: { id: true },
   });
-  if (!run) return false;
+  if (!candidate) return false;
+
+  const claimed = await prisma.appsAdsRun.updateMany({
+    where: { id: candidate.id, status: "QUEUED" },
+    data: { status: "RUNNING", startedAt: new Date(), errorMessage: null },
+  });
+  if (claimed.count !== 1) return false;
+
   try {
-    await processAppsAdsRun(run.id);
+    await processAppsAdsRun(candidate.id);
   } catch (err) {
     await prisma.appsAdsRun.update({
-      where: { id: run.id },
+      where: { id: candidate.id },
       data: { status: "FAILED", finishedAt: new Date(), errorMessage: err instanceof Error ? err.message : String(err) },
     });
   }

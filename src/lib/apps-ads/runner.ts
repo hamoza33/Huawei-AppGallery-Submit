@@ -3,11 +3,12 @@ import { getAppsAdsSettings } from "./settings";
 import { runAppsAdsResult } from "./automation";
 
 export async function processAppsAdsRun(runId: string) {
-  const run = await prisma.appsAdsRun.update({
+  const run = await prisma.appsAdsRun.findUnique({
     where: { id: runId },
-    data: { status: "RUNNING", startedAt: new Date(), errorMessage: null },
     include: { results: { orderBy: { createdAt: "asc" } } },
   });
+  if (!run) throw new Error(`Apps/Ads run ${runId} not found`);
+  if (run.status !== "RUNNING") throw new Error(`Apps/Ads run ${runId} is not claimed by this worker (status=${run.status})`);
   const settings = await getAppsAdsSettings();
   let failed = 0;
   for (const result of run.results) {
