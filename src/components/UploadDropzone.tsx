@@ -18,21 +18,39 @@ const SCREENSHOT_SOURCES: Array<{ value: string; label: string; hint: string }> 
 const LOCALE_STORAGE_KEY = "huawei.metadataLocales";
 
 const CHUNK_SIZE = 5 * 1024 * 1024; // 5 MB per chunk
-const MAX_CONCURRENT = 4; // parallel chunk uploads
+const MAX_CONCURRENT_CHUNKS = 3;
+const MAX_CONCURRENT_FILES = 2;
+const MAX_FILE_SIZE = 500 * 1024 * 1024;
+
+type UploadItem = {
+  key: string;
+  file: File;
+  phase: "queued" | "uploading" | "assembling" | "completed" | "failed";
+  progress: number;
+  uploadId?: string;
+  error?: string;
+};
+
+type UploadOptions = {
+  huaweiAppId?: string;
+  screenshotSource: string;
+  metadataLocales: string[];
+  metadataPrompt?: string;
+  screenshotPrompt?: string;
+};
 
 export function UploadDropzone({ apps }: { apps: AppOption[] }) {
   const router = useRouter();
   const inputRef = useRef<HTMLInputElement>(null);
+  const uploadQueueRef = useRef<Array<{ item: UploadItem; options: UploadOptions }>>([]);
+  const activeUploadsRef = useRef(0);
   const [selectedAppId, setSelectedAppId] = useState("");
   const [screenshotSource, setScreenshotSource] = useState("ai_openai");
   const [metadataPrompt, setMetadataPrompt] = useState("");
   const [screenshotPrompt, setScreenshotPrompt] = useState("");
   const [metadataLocales, setMetadataLocales] = useState<string[]>(TARGET_LOCALES.map((locale) => locale.bcp47));
   const [localeSearch, setLocaleSearch] = useState("");
-  const [isUploading, setIsUploading] = useState(false);
-  const [progress, setProgress] = useState(0);
-  const [uploadPhase, setUploadPhase] = useState("");
-  const [error, setError] = useState<string | null>(null);
+  const [uploads, setUploads] = useState<UploadItem[]>([]);
 
   useEffect(() => {
     try {
@@ -49,142 +67,152 @@ export function UploadDropzone({ apps }: { apps: AppOption[] }) {
     localStorage.setItem(LOCALE_STORAGE_KEY, JSON.stringify(metadataLocales));
   }, [metadataLocales]);
 
-  async function handleFile(file: File) {
-    setError(null);
-    setIsUploading(true);
-    setProgress(0);
+  function updateUpload(key: string, patch: Partial<UploadItem>) {
+    setUploads((current) => current.map((item) => item.key === key ? { ...item, ...patch } : item));
+  }
 
-    const totalChunks = Math.ceil(file.size / CHUNK_SIZE);
-
-    // For small files (< 10 MB), use the simple single-request upload
-    if (totalChunks <= 2) {
-      return handleSimpleUpload(file);
-    }
-
+  async function uploadFile(item: UploadItem, options: UploadOptions): Promise<void> {
+    const { file, key } = item;
+    updateUpload(key, { phase: "uploading", progress: 0, error: undefined });
     try {
-      // Phase 1: Init chunked session
-      setUploadPhase("Initializing…");
-      const initRes = await fetch("/api/uploads/chunked", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          filename: file.name,
-          totalSize: file.size,
-          totalChunks,
-          huaweiAppId: selectedAppId || undefined,
-          screenshotSource,
-          metadataLocales,
-          metadataPrompt: metadataPrompt.trim() || undefined,
-          screenshotPrompt: screenshotPrompt.trim() || undefined,
-        }),
-      });
-      if (!initRes.ok) {
-        const t = await initRes.text();
-        throw new Error(`Init failed: ${t}`);
-      }
-      const { sessionId } = await initRes.json();
-
-      // Phase 2: Upload chunks in parallel
-      setUploadPhase("Uploading…");
-      const chunksDone = new Array(totalChunks).fill(false);
-      let nextChunk = 0;
-
-      const updateProgress = () => {
-        const done = chunksDone.filter(Boolean).length;
-        setProgress(Math.round((done / totalChunks) * 95)); // reserve 5% for assembly
-      };
-
-      const uploadChunk = async (index: number): Promise<void> => {
-        const start = index * CHUNK_SIZE;
-        const end = Math.min(start + CHUNK_SIZE, file.size);
-        const blob = file.slice(start, end);
-
-        const form = new FormData();
-        form.append("chunk", blob, `chunk_${index}`);
-        form.append("index", String(index));
-
-        const maxRetries = 3;
-        for (let attempt = 0; attempt < maxRetries; attempt++) {
-          const res = await fetch(`/api/uploads/chunked/${sessionId}`, {
-            method: "POST",
-            body: form,
-          });
-          if (res.ok) {
-            chunksDone[index] = true;
-            updateProgress();
-            return;
-          }
-          if (attempt === maxRetries - 1) {
-            const t = await res.text();
-            throw new Error(`Chunk ${index} failed after ${maxRetries} retries: ${t}`);
-          }
-          // Wait before retry with exponential backoff
-          await new Promise((r) => setTimeout(r, 1000 * (attempt + 1)));
-        }
-      };
-
-      // Worker pool: N concurrent uploaders
-      const workers = Array.from({ length: Math.min(MAX_CONCURRENT, totalChunks) }, async () => {
-        while (true) {
-          const idx = nextChunk++;
-          if (idx >= totalChunks) break;
-          await uploadChunk(idx);
-        }
-      });
-      await Promise.all(workers);
-
-      // Phase 3: Assemble on server
-      setUploadPhase("Assembling…");
-      setProgress(97);
-      const completeRes = await fetch(`/api/uploads/chunked/${sessionId}/complete`, {
-        method: "POST",
-      });
-      if (!completeRes.ok) {
-        const t = await completeRes.text();
-        throw new Error(`Assembly failed: ${t}`);
-      }
-      const { id } = await completeRes.json();
-      setProgress(100);
-      setIsUploading(false);
-      router.push(`/uploads/${id}`);
+      const id = file.size < CHUNK_SIZE * 2
+        ? await uploadSimple(file, options, (progress) => updateUpload(key, { progress }))
+        : await uploadChunked(file, options, (progress, assembling) => updateUpload(key, {
+            progress,
+            phase: assembling ? "assembling" : "uploading",
+          }));
+      updateUpload(key, { phase: "completed", progress: 100, uploadId: id });
+      router.refresh();
     } catch (err) {
-      setIsUploading(false);
-      setUploadPhase("");
-      setError(`Upload failed: ${(err as Error).message}`);
+      updateUpload(key, {
+        phase: "failed",
+        error: err instanceof Error ? err.message : String(err),
+      });
     }
   }
 
-  async function handleSimpleUpload(file: File) {
-    const form = new FormData();
-    form.append("file", file);
-    if (selectedAppId) form.append("huaweiAppId", selectedAppId);
-    form.append("screenshotSource", screenshotSource);
-    for (const locale of metadataLocales) form.append("metadataLocales", locale);
-    if (metadataPrompt.trim()) form.append("metadataPrompt", metadataPrompt.trim());
-    if (screenshotPrompt.trim()) form.append("screenshotPrompt", screenshotPrompt.trim());
+  function pumpUploadQueue() {
+    while (activeUploadsRef.current < MAX_CONCURRENT_FILES) {
+      const task = uploadQueueRef.current.shift();
+      if (!task) return;
+      activeUploadsRef.current += 1;
+      void uploadFile(task.item, task.options).finally(() => {
+        activeUploadsRef.current -= 1;
+        pumpUploadQueue();
+      });
+    }
+  }
 
-    setUploadPhase("Uploading…");
-    const xhr = new XMLHttpRequest();
-    xhr.open("POST", "/api/uploads");
-    xhr.upload.onprogress = (e) => {
-      if (e.lengthComputable) setProgress(Math.round((e.loaded / e.total) * 100));
+  function enqueueFiles(fileList: FileList | File[]) {
+    const files = Array.from(fileList);
+    if (!files.length) return;
+
+    const now = Date.now();
+    const items: UploadItem[] = files.map((file, index) => ({
+      key: `${now}-${index}-${file.name}-${file.size}`,
+      file,
+      phase: "queued",
+      progress: 0,
+      error: !file.name.toLowerCase().endsWith(".apk")
+        ? "Only .apk files are accepted"
+        : file.size > MAX_FILE_SIZE
+          ? "File exceeds the 500 MB limit"
+          : undefined,
+    }));
+    items.forEach((item) => {
+      if (item.error) item.phase = "failed";
+    });
+    setUploads((current) => [...items, ...current]);
+
+    // Snapshot form options once for the whole batch, so edits made while it
+    // uploads cannot give different files accidental settings.
+    const options: UploadOptions = {
+      huaweiAppId: selectedAppId || undefined,
+      screenshotSource,
+      metadataLocales: [...metadataLocales],
+      metadataPrompt: metadataPrompt.trim() || undefined,
+      screenshotPrompt: screenshotPrompt.trim() || undefined,
     };
-    xhr.onload = () => {
-      setIsUploading(false);
-      setUploadPhase("");
-      if (xhr.status >= 200 && xhr.status < 300) {
-        const { id } = JSON.parse(xhr.responseText);
-        router.push(`/uploads/${id}`);
-      } else {
-        setError(`Upload failed: ${xhr.responseText}`);
+    const validItems = items.filter((item) => item.phase === "queued");
+    uploadQueueRef.current.push(...validItems.map((item) => ({ item, options })));
+    pumpUploadQueue();
+  }
+
+  async function uploadChunked(
+    file: File,
+    options: UploadOptions,
+    onProgress: (progress: number, assembling?: boolean) => void,
+  ): Promise<string> {
+    const totalChunks = Math.ceil(file.size / CHUNK_SIZE);
+    const initRes = await fetch("/api/uploads/chunked", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ filename: file.name, totalSize: file.size, totalChunks, ...options }),
+    });
+    if (!initRes.ok) throw new Error(`Initialization failed: ${await initRes.text()}`);
+    const { sessionId } = await initRes.json() as { sessionId: string };
+
+    const chunksDone = new Array<boolean>(totalChunks).fill(false);
+    let nextChunk = 0;
+    const uploadChunk = async (index: number) => {
+      const form = new FormData();
+      form.append("chunk", file.slice(index * CHUNK_SIZE, Math.min((index + 1) * CHUNK_SIZE, file.size)), `chunk_${index}`);
+      form.append("index", String(index));
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        const res = await fetch(`/api/uploads/chunked/${sessionId}`, { method: "POST", body: form });
+        if (res.ok) {
+          chunksDone[index] = true;
+          onProgress(Math.round((chunksDone.filter(Boolean).length / totalChunks) * 95));
+          return;
+        }
+        if (attempt === 3) throw new Error(`Chunk ${index + 1} failed: ${await res.text()}`);
+        await new Promise((resolve) => setTimeout(resolve, 1000 * attempt));
       }
     };
-    xhr.onerror = () => {
-      setIsUploading(false);
-      setUploadPhase("");
-      setError("Network error");
-    };
-    xhr.send(form);
+    await Promise.all(Array.from({ length: Math.min(MAX_CONCURRENT_CHUNKS, totalChunks) }, async () => {
+      while (true) {
+        const index = nextChunk++;
+        if (index >= totalChunks) return;
+        await uploadChunk(index);
+      }
+    }));
+
+    onProgress(97, true);
+    const completeRes = await fetch(`/api/uploads/chunked/${sessionId}/complete`, { method: "POST" });
+    if (!completeRes.ok) throw new Error(`Assembly failed: ${await completeRes.text()}`);
+    const { id } = await completeRes.json() as { id: string };
+    return id;
+  }
+
+  function uploadSimple(file: File, options: UploadOptions, onProgress: (progress: number) => void): Promise<string> {
+    return new Promise((resolve, reject) => {
+      const form = new FormData();
+      form.append("file", file);
+      if (options.huaweiAppId) form.append("huaweiAppId", options.huaweiAppId);
+      form.append("screenshotSource", options.screenshotSource);
+      options.metadataLocales.forEach((locale) => form.append("metadataLocales", locale));
+      if (options.metadataPrompt) form.append("metadataPrompt", options.metadataPrompt);
+      if (options.screenshotPrompt) form.append("screenshotPrompt", options.screenshotPrompt);
+
+      const xhr = new XMLHttpRequest();
+      xhr.open("POST", "/api/uploads");
+      xhr.upload.onprogress = (event) => {
+        if (event.lengthComputable) onProgress(Math.round((event.loaded / event.total) * 100));
+      };
+      xhr.onload = () => {
+        if (xhr.status >= 200 && xhr.status < 300) {
+          try {
+            resolve((JSON.parse(xhr.responseText) as { id: string }).id);
+          } catch {
+            reject(new Error("Server returned an invalid response"));
+          }
+        } else {
+          reject(new Error(xhr.responseText || `Server returned ${xhr.status}`));
+        }
+      };
+      xhr.onerror = () => reject(new Error("Network error"));
+      xhr.send(form);
+    });
   }
 
   const activeHint = SCREENSHOT_SOURCES.find((s) => s.value === screenshotSource)?.hint;
@@ -299,8 +327,7 @@ export function UploadDropzone({ apps }: { apps: AppOption[] }) {
         onDragOver={(e) => e.preventDefault()}
         onDrop={(e) => {
           e.preventDefault();
-          const f = e.dataTransfer.files[0];
-          if (f) handleFile(f);
+          enqueueFiles(e.dataTransfer.files);
         }}
         onClick={() => inputRef.current?.click()}
         className="cursor-pointer rounded-lg border-2 border-dashed border-neutral-300 bg-neutral-50 p-12 text-center transition-colors hover:border-brand hover:bg-neutral-100"
@@ -308,28 +335,58 @@ export function UploadDropzone({ apps }: { apps: AppOption[] }) {
         <input
           ref={inputRef}
           type="file"
+          multiple
           accept=".apk,application/vnd.android.package-archive"
           className="hidden"
-          onChange={(e) => e.target.files?.[0] && handleFile(e.target.files[0])}
+          onChange={(e) => {
+            if (e.target.files) enqueueFiles(e.target.files);
+            e.target.value = "";
+          }}
         />
         <p className="text-neutral-600">
-          Drop your <code>.apk</code> here or click to choose
+          Drop your <code>.apk</code> files here or click to choose
         </p>
-        <p className="mt-1 text-xs text-neutral-400">Up to 500 MB</p>
+        <p className="mt-1 text-xs text-neutral-400">Multiple files supported · up to 500 MB each</p>
       </div>
 
-      {isUploading && (
-        <div>
-          <div className="h-2 rounded-full bg-neutral-100">
-            <div className="h-2 rounded-full bg-brand transition-all duration-300" style={{ width: `${progress}%` }} />
-          </div>
-          <p className="mt-1 text-xs text-neutral-500">{uploadPhase || "Uploading…"} {progress}%</p>
-        </div>
-      )}
-
-      {error && (
-        <div className="rounded border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800">
-          {error}
+      {uploads.length > 0 && (
+        <div className="space-y-2">
+          {uploads.map((item) => (
+            <div key={item.key} className="rounded border border-neutral-200 bg-white px-3 py-2">
+              <div className="flex items-start justify-between gap-3 text-sm">
+                <div className="min-w-0 flex-1">
+                  <p className="truncate font-medium" title={item.file.name}>{item.file.name}</p>
+                  <p className={`text-xs ${item.phase === "failed" ? "text-red-700" : "text-neutral-500"}`}>
+                    {item.phase === "queued" && "Queued"}
+                    {item.phase === "uploading" && `Uploading… ${item.progress}%`}
+                    {item.phase === "assembling" && "Assembling…"}
+                    {item.phase === "completed" && "Uploaded and queued for processing"}
+                    {item.phase === "failed" && `Failed: ${item.error ?? "Unknown error"}`}
+                  </p>
+                </div>
+                {item.uploadId && (
+                  <button
+                    type="button"
+                    className="text-xs font-medium text-brand hover:underline"
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      router.push(`/uploads/${item.uploadId}`);
+                    }}
+                  >
+                    View
+                  </button>
+                )}
+              </div>
+              {(item.phase === "uploading" || item.phase === "assembling" || item.phase === "completed") && (
+                <div className="mt-2 h-1.5 rounded-full bg-neutral-100">
+                  <div
+                    className="h-1.5 rounded-full bg-brand transition-all duration-300"
+                    style={{ width: `${item.progress}%` }}
+                  />
+                </div>
+              )}
+            </div>
+          ))}
         </div>
       )}
     </div>

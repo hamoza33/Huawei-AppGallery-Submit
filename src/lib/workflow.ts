@@ -139,8 +139,10 @@ export async function stepGenerateMetadata(uploadId: string) {
 
 // ---------------------- Step 3: Translate ----------------------
 
-export async function stepTranslate(uploadId: string) {
-  await setStatus(uploadId, { status: "TRANSLATING", currentStep: "translate", progress: 45 });
+export async function stepTranslate(uploadId: string, options: { updateStatus?: boolean } = {}) {
+  if (options.updateStatus !== false) {
+    await setStatus(uploadId, { status: "TRANSLATING", currentStep: "translate", progress: 45 });
+  }
   const upload = await prisma.upload.findUniqueOrThrow({ where: { id: uploadId } });
   const source = await prisma.localization.findUnique({
     where: { uploadId_locale: { uploadId, locale: DEFAULT_LOCALE } },
@@ -148,37 +150,52 @@ export async function stepTranslate(uploadId: string) {
   if (!source) throw new Error("Source English localization missing");
 
   const selectedLocales = new Set(normalizeTargetLocales(upload.metadataLocales));
+  const targets = TARGET_LOCALES.filter(
+    (locale) => locale.bcp47 !== DEFAULT_LOCALE && selectedLocales.has(locale.bcp47),
+  );
   await logEvent(uploadId, "info", `Selected metadata languages: ${Array.from(selectedLocales).join(", ")}`);
-  for (const target of TARGET_LOCALES.filter((locale) => selectedLocales.has(locale.bcp47))) {
-    if (target.bcp47 === DEFAULT_LOCALE) continue;
-    await logEvent(uploadId, "info", `Translating to ${target.bcp47}`);
-    try {
-      const translated = await translateMetadata(
-        {
-          title: source.title,
-          shortDescription: source.shortDescription,
-          description: source.description,
-          keywords: source.keywords ?? "",
-          whatsNew: source.whatsNew ?? "",
-        },
-        DEFAULT_LOCALE,
-        target.bcp47,
-      );
-      await prisma.localization.upsert({
-        where: { uploadId_locale: { uploadId, locale: target.bcp47 } },
-        update: translated,
-        create: { uploadId, locale: target.bcp47, ...translated },
-      });
-    } catch (err) {
-      await logEvent(uploadId, "warn", `Translation to ${target.bcp47} failed: ${(err as Error).message}`);
+
+  // Translation requests are independent, but keeping this pool small avoids
+  // overwhelming the provider (and lets one locale fail without cancelling the rest).
+  const TRANSLATION_CONCURRENCY = 2;
+  let nextTarget = 0;
+  const workers = Array.from({ length: Math.min(TRANSLATION_CONCURRENCY, targets.length) }, async () => {
+    while (true) {
+      const target = targets[nextTarget++];
+      if (!target) return;
+      await logEvent(uploadId, "info", `Translating to ${target.bcp47}`);
+      try {
+        const translated = await translateMetadata(
+          {
+            title: source.title,
+            shortDescription: source.shortDescription,
+            description: source.description,
+            keywords: source.keywords ?? "",
+            whatsNew: source.whatsNew ?? "",
+          },
+          DEFAULT_LOCALE,
+          target.bcp47,
+        );
+        await prisma.localization.upsert({
+          where: { uploadId_locale: { uploadId, locale: target.bcp47 } },
+          update: translated,
+          create: { uploadId, locale: target.bcp47, ...translated },
+        });
+      } catch (err) {
+        await logEvent(uploadId, "warn", `Translation to ${target.bcp47} failed: ${(err as Error).message}`);
+      }
     }
-  }
+  });
+  await Promise.all(workers);
+  await logEvent(uploadId, "info", `Translation pass completed for ${targets.length} language(s)`);
 }
 
 // ---------------------- Step 4: Screenshots ----------------------
 
-export async function stepGenerateScreenshots(uploadId: string) {
-  await setStatus(uploadId, { status: "GENERATING_SCREENSHOTS", currentStep: "screenshots", progress: 70 });
+export async function stepGenerateScreenshots(uploadId: string, options: { updateStatus?: boolean } = {}) {
+  if (options.updateStatus !== false) {
+    await setStatus(uploadId, { status: "GENERATING_SCREENSHOTS", currentStep: "screenshots", progress: 70 });
+  }
   await logEvent(uploadId, "info", "Generating screenshots");
 
   const upload = await prisma.upload.findUniqueOrThrow({ where: { id: uploadId } });
@@ -654,8 +671,27 @@ export async function runPreparationPipeline(uploadId: string) {
     await stepParseApk(uploadId);
     await stepAutoLinkApp(uploadId);
     await stepGenerateMetadata(uploadId);
-    await stepTranslate(uploadId);
-    await stepGenerateScreenshots(uploadId);
+
+    // Both branches only read the persisted English localization and write to
+    // separate tables/files. Keep the aggregate status stable while they run so
+    // neither branch can overwrite the other's progress or current step.
+    await setStatus(uploadId, {
+      status: "GENERATING_SCREENSHOTS",
+      currentStep: "translate-and-screenshots",
+      progress: 45,
+    });
+    await logEvent(uploadId, "info", "Starting translations and screenshot generation in parallel");
+    const [translationResult, screenshotResult] = await Promise.allSettled([
+      stepTranslate(uploadId, { updateStatus: false }),
+      stepGenerateScreenshots(uploadId, { updateStatus: false }),
+    ]);
+    if (translationResult.status === "rejected" || screenshotResult.status === "rejected") {
+      const failures = [translationResult, screenshotResult]
+        .filter((result): result is PromiseRejectedResult => result.status === "rejected")
+        .map((result) => result.reason instanceof Error ? result.reason.message : String(result.reason));
+      throw new Error(`Post-metadata generation failed: ${failures.join("; ")}`);
+    }
+    await logEvent(uploadId, "info", "Translations and screenshot generation completed");
     await stepReadyForReview(uploadId);
   } catch (err) {
     const message = (err as Error).message;
