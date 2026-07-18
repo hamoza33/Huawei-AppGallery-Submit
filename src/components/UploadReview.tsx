@@ -422,6 +422,7 @@ const PUBLISH_STEP_DEFS: { ids: string[]; label: string }[] = [
   { ids: ["publish:template", "publish:template:console"], label: "Template" },
   { ids: ["publish:template", "publish:template:console"], label: "Category" },
   { ids: ["publish:template", "publish:template:console"], label: "Countries" },
+  { ids: ["publish:privacy-tags"], label: "Privacy tags" },
   { ids: ["publish:metadata"], label: "Localized metadata" },
   { ids: ["publish:icon"], label: "App icon" },
   { ids: ["publish:screenshots"], label: "Screenshots" },

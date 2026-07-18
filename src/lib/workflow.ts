@@ -9,7 +9,7 @@ import { TARGET_LOCALES, DEFAULT_LOCALE, normalizeTargetLocales, toHuaweiLocale 
 import { generateScreenshots } from "./screenshots";
 import { resolveAppId, publishApk, updateLocalization, submitForReview } from "./fastlane";
 import { writeFastlaneMetadata, writeChangelog } from "./fastlane-metadata";
-import { applyAppInfoWithVerification, templateIsEmpty, uploadAppIcon, uploadScreenshots, submitAgeRatingAllNo, checkRatingPropagated, fetchPublishingState, type HuaweiLanguageInfo } from "./huawei-app-info";
+import { applyAppInfoWithVerification, templateIsEmpty, uploadAppIcon, uploadScreenshots, configureAnalyticsPrivacyTags, submitAgeRatingAllNo, checkRatingPropagated, fetchPublishingState, type HuaweiLanguageInfo } from "./huawei-app-info";
 import { resolveAppTemplate } from "./app-template";
 import type { Upload } from "@prisma/client";
 
@@ -251,6 +251,7 @@ export async function stepReadyForReview(uploadId: string) {
 const PUBLISH_STEPS = [
   "publish:template",
   "publish:template:console",
+  "publish:privacy-tags",
   "publish:metadata",
   "publish:icon",
   "publish:screenshots",
@@ -402,11 +403,27 @@ export async function stepPublishToHuawei(uploadId: string) {
     throw new Error("Publish failed before APK upload. Countries/category/template were not set.");
   }
 
+  // 2) Configure the mandatory Privacy tags immediately after countries and
+  // before any metadata, assets, or binary upload. This is a hard gate: the
+  // console script reloads the exact draft and verifies that Yes + Analytics +
+  // both requested data items persisted.
+  {
+    const r = await publishStep(uploadId, "publish:privacy-tags", "Configure Analytics Privacy tags", 88, async () => {
+      await configureAnalyticsPrivacyTags(appId, {
+        onLog: (line) => logEvent(uploadId, "info", `[privacy-tags] ${line}`),
+      });
+    });
+    if (!r.ok) {
+      failures.push({ step: "Privacy tags", error: r.error! });
+      throw new Error(`Publish failed before metadata or APK upload. Privacy tags were not verified: ${r.error}`);
+    }
+  }
+
   // Read Huawei once before the remaining steps. Each mutation re-reads before
   // deciding to skip, so stale state can never cause a false skip.
   let publishingState = await fetchPublishingState(appId);
 
-  // 2) Push localized metadata, but only for languages whose desired text is
+  // 3) Push localized metadata, but only for languages whose desired text is
   // not already present in Huawei.
   if (upload.localizations.length > 0) {
     const pendingLocalizations = upload.localizations.filter((loc) =>

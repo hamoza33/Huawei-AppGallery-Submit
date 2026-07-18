@@ -108,7 +108,7 @@ export function AppTemplateForm() {
       isGameCasual: true,
       deviceTypes: "4,6",
       isFree: true,
-      collectPersonalData: false,
+      collectPersonalData: true,
       genAiNotInvolved: true,
       releaseImmediately: true,
       autoSubmitForReview: true,
@@ -340,6 +340,9 @@ export function AppTemplateForm() {
             Yes
           </label>
         </div>
+        <p className="mt-1 text-xs text-neutral-500">
+          Yes automatically configures Analytics with Device information → Other hardware and software parameters/System settings and App information → Basic app information during publishing.
+        </p>
       </div>
 
       {/* AI declaration */}

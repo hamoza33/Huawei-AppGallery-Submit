@@ -692,6 +692,54 @@ export async function applyAppInfoViaConsole(
   }
 }
 
+// ---------------------- Privacy tags via Playwright CDP ----------------------
+
+export async function configureAnalyticsPrivacyTags(
+  appId: string,
+  opts: ApplyOptions = {},
+): Promise<void> {
+  const cdpUrl = process.env.CDP_URL || "http://localhost:9222";
+  const versionId = await resolveHuaweiVersionId(appId, opts);
+  await opts.onLog?.(`Configuring Analytics Privacy tags via Playwright CDP (${cdpUrl})`);
+
+  const scriptPath = path.join(process.cwd(), "scripts", "privacy-tags.js");
+  try {
+    await fs.access(scriptPath);
+  } catch {
+    throw new Error(
+      `Privacy-tags script not found at ${scriptPath}. ` +
+      `Ensure scripts/privacy-tags.js exists in the project root.`,
+    );
+  }
+
+  const { execFile } = await import("child_process");
+  const { promisify } = await import("util");
+  const execFileAsync = promisify(execFile);
+
+  try {
+    const { stdout, stderr } = await execFileAsync(
+      "node",
+      [scriptPath, appId, cdpUrl, versionId],
+      { timeout: 180_000, env: { ...process.env, CDP_URL: cdpUrl } },
+    );
+    if (stdout) {
+      for (const line of stdout.split("\n").filter(Boolean)) {
+        await opts.onLog?.(`[privacy-tags] ${line}`);
+      }
+    }
+    if (stderr) {
+      for (const line of stderr.split("\n").filter(Boolean)) {
+        await opts.onLog?.(`[privacy-tags:err] ${line}`);
+      }
+    }
+    if (!stdout.includes("PRIVACY_TAGS_SUCCESS")) {
+      throw new Error("Privacy-tags automation exited without persisted-state verification");
+    }
+  } catch (err) {
+    throw new Error(`Privacy-tags setup failed: ${(err as Error).message}`);
+  }
+}
+
 // ---------------------- Content Rating verification ----------------------
 //
 // After the content-rating questionnaire has been submitted in the console,
