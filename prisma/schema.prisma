@@ -247,6 +247,14 @@ model Setting {
   updatedAt DateTime @updatedAt
 }
 
+model DashboardUser {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  passwordHash String
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+}
+
 // Durable workflow for the standalone Apps and Ads Creator feature.
 model AppsAdsRun {
   id           String           @id @default(cuid())

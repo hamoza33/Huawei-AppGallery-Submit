@@ -11,6 +11,7 @@
 // (`padCodes`), even when targeting a single device.
 
 import crypto from "crypto";
+import { getRuntimeCredentials } from "./credentials";
 
 const DEFAULT_HOST = "api.vmoscloud.com";
 const CONTENT_TYPE = "application/json;charset=UTF-8";
@@ -399,13 +400,14 @@ export class VmosCloudClient {
   }
 }
 
-export function vmosClientFromEnv(): VmosCloudClient | null {
-  const accessKeyId = process.env.VMOSCLOUD_ACCESS_KEY_ID;
-  const secretAccessKey = process.env.VMOSCLOUD_SECRET_ACCESS_KEY;
+export async function vmosClientFromEnv(): Promise<VmosCloudClient | null> {
+  const runtime = await getRuntimeCredentials();
+  const accessKeyId = runtime.vmosAccessKeyId;
+  const secretAccessKey = runtime.vmosSecretAccessKey;
   if (!accessKeyId || !secretAccessKey) return null;
   return new VmosCloudClient({
     accessKeyId,
     secretAccessKey,
-    host: process.env.VMOSCLOUD_HOST,
+    host: runtime.vmosHost || undefined,
   });
 }

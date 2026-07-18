@@ -9,6 +9,7 @@ import { promises as fs } from "fs";
 import os from "os";
 import path from "path";
 import { randomUUID } from "crypto";
+import { getRuntimeCredentials } from "./credentials";
 
 // Directory that holds Gemfile + fastlane/Fastfile + fastlane/Pluginfile.
 function runnerDir(): string {
@@ -20,9 +21,10 @@ export interface FastlaneCredentials {
   clientSecret: string;
 }
 
-export function huaweiCredsFromEnv(): FastlaneCredentials {
-  const clientId = process.env.HUAWEI_AGC_CLIENT_ID;
-  const clientSecret = process.env.HUAWEI_AGC_CLIENT_SECRET;
+export async function getHuaweiCredentials(): Promise<FastlaneCredentials> {
+  const runtime = await getRuntimeCredentials();
+  const clientId = runtime.huaweiClientId;
+  const clientSecret = runtime.huaweiClientSecret;
   if (!clientId || !clientSecret) {
     throw new Error(
       "Missing Huawei credentials: set HUAWEI_AGC_CLIENT_ID and HUAWEI_AGC_CLIENT_SECRET " +
@@ -54,7 +56,7 @@ export async function runLane<T = Record<string, unknown>>(
   lane: string,
   opts: RunLaneOptions = {},
 ): Promise<LaneResult<T>> {
-  const creds = opts.creds ?? huaweiCredsFromEnv();
+  const creds = opts.creds ?? await getHuaweiCredentials();
   const dir = runnerDir();
   const outFile = path.join(os.tmpdir(), `fastlane-${lane}-${randomUUID()}.json`);
 

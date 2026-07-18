@@ -12,6 +12,7 @@
 import { promises as fs } from "fs";
 import path from "path";
 import type { GeneratedScreenshot } from "./screenshots";
+import { getRuntimeCredentials } from "./credentials";
 
 const APPETIZE_BASE = "https://api.appetize.io";
 
@@ -28,7 +29,7 @@ export async function runAppetizeScreenshots(
   apkPath: string,
   outDir: string,
 ): Promise<GeneratedScreenshot[]> {
-  const token = process.env.APPETIZE_API_TOKEN;
+  const token = (await getRuntimeCredentials()).appetizeToken;
   if (!token) throw new Error("APPETIZE_API_TOKEN not set");
 
   await fs.mkdir(outDir, { recursive: true });

@@ -16,6 +16,7 @@ import { runAppetizeScreenshots } from "./appetize";
 import { runVmosCloudScreenshots } from "./vmoscloud-screenshots";
 import { generateAiScreenshots } from "./ai-screenshots";
 import { resolveScreenshotStyle } from "./screenshot-style";
+import { getRuntimeCredentials } from "./credentials";
 
 export type ScreenshotSource = "emulator" | "template" | "ai";
 
@@ -152,10 +153,11 @@ export async function generateScreenshots(
   }
 
   // ---- VMOS emulator (default) with Appetize → template fallback ----
+  const runtimeCredentials = await getRuntimeCredentials();
   const hasVmos =
-    !!process.env.VMOSCLOUD_ACCESS_KEY_ID &&
-    !!process.env.VMOSCLOUD_SECRET_ACCESS_KEY &&
-    !!process.env.VMOSCLOUD_PAD_CODE;
+    !!runtimeCredentials.vmosAccessKeyId &&
+    !!runtimeCredentials.vmosSecretAccessKey &&
+    !!runtimeCredentials.vmosPadCode;
   const pkg = opts?.packageName ?? apk.packageName;
   if (hasVmos && opts?.uploadId && pkg) {
     try {
@@ -169,7 +171,7 @@ export async function generateScreenshots(
       console.warn("VMOS Cloud screenshot capture failed, trying next strategy:", err);
     }
   }
-  const hasAppetize = !!process.env.APPETIZE_API_TOKEN;
+  const hasAppetize = !!runtimeCredentials.appetizeToken;
   if (hasAppetize) {
     try {
       const shots = await runAppetizeScreenshots(apkLocalPath, outDir);

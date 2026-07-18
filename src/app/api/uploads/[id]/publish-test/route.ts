@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { promises as fs } from "fs";
 import { prisma } from "@/lib/db";
-import { huaweiCredsFromEnv, resolveAppId, runLane } from "@/lib/fastlane";
+import { getHuaweiCredentials, resolveAppId, runLane } from "@/lib/fastlane";
 import { DEFAULT_LOCALE } from "@/lib/locales";
 import { resolveAppTemplate } from "@/lib/app-template";
 import { sanitizeCountries, templateIsEmpty } from "@/lib/huawei-app-info";
@@ -119,7 +119,7 @@ export async function POST(_req: Request, { params }: { params: Promise<{ id: st
 
   // 7. Huawei credentials + app access (live, read-only via the Fastlane plugin)
   try {
-    huaweiCredsFromEnv();
+    await getHuaweiCredentials();
     checks.push({ name: "Huawei credentials", status: "pass", detail: "client_id / client_secret configured" });
     if (appId) {
       try {

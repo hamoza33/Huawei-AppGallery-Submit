@@ -13,6 +13,7 @@ import path from "path";
 import sharp from "sharp";
 import { vmosClientFromEnv, VmosCloudClient, VmosCloudError } from "./vmoscloud";
 import type { GeneratedScreenshot } from "./screenshots";
+import { getRuntimeCredentials } from "./credentials";
 
 const W = 1080;
 const H = 1920;
@@ -21,12 +22,12 @@ function getPublicAppUrl(): string | null {
   return process.env.APP_PUBLIC_URL ?? process.env.NEXT_PUBLIC_APP_URL ?? null;
 }
 
-function getPadCodeFromEnv(): string | null {
-  return process.env.VMOSCLOUD_PAD_CODE ?? null;
+async function getPadCodeFromEnv(): Promise<string | null> {
+  return (await getRuntimeCredentials()).vmosPadCode;
 }
 
 async function resolvePadCode(client: VmosCloudClient): Promise<string> {
-  const fromEnv = getPadCodeFromEnv();
+  const fromEnv = await getPadCodeFromEnv();
   if (fromEnv) return fromEnv;
   const pads = await client.listUserPads();
   if (pads.length === 0) {
@@ -70,7 +71,7 @@ export interface VmosScreenshotsOpts {
 export async function runVmosCloudScreenshots(
   opts: VmosScreenshotsOpts,
 ): Promise<GeneratedScreenshot[]> {
-  const client = vmosClientFromEnv();
+  const client = await vmosClientFromEnv();
   if (!client) throw new VmosCloudError("VMOS credentials not set");
 
   const padCode = await resolvePadCode(client);

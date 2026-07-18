@@ -1,15 +1,16 @@
 import OpenAI from "openai";
+import { getRuntimeCredentials } from "./credentials";
 
-let _client: OpenAI | null = null;
-
-export function getOpenAI(): OpenAI {
-  if (!_client) {
-    const apiKey = process.env.OPENAI_API_KEY;
-    if (!apiKey) throw new Error("OPENAI_API_KEY is not configured");
-    _client = new OpenAI({ apiKey });
-  }
-  return _client;
+export async function getOpenAI(): Promise<OpenAI> {
+  const apiKey = (await getRuntimeCredentials()).openaiApiKey;
+  if (!apiKey) throw new Error("OPENAI_API_KEY is not configured");
+  return new OpenAI({ apiKey });
 }
 
-export const DEFAULT_MODEL = process.env.OPENAI_MODEL ?? "gpt-4o";
-export const DEFAULT_IMAGE_MODEL = process.env.OPENAI_IMAGE_MODEL ?? "dall-e-3";
+export async function getOpenAIModels(): Promise<{ text: string; image: string }> {
+  const runtime = await getRuntimeCredentials();
+  return {
+    text: runtime.openaiModel || "gpt-4o",
+    image: runtime.openaiImageModel || "dall-e-3",
+  };
+}

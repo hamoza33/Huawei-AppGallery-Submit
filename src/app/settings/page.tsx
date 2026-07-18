@@ -2,6 +2,7 @@ import { prisma } from "@/lib/db";
 import { NewHuaweiAppForm } from "@/components/NewHuaweiAppForm";
 import { AiSettingsForm } from "@/components/AiSettingsForm";
 import { AppTemplateForm } from "@/components/AppTemplateForm";
+import { RuntimeCredentialsForm } from "@/components/RuntimeCredentialsForm";
 import { ScreenshotStyleForm } from "@/components/ScreenshotStyleForm";
 
 export const dynamic = "force-dynamic";
@@ -21,12 +22,6 @@ const CATEGORIES = [
 
 export default async function SettingsPage() {
   const apps = await prisma.huaweiApp.findMany({ orderBy: { createdAt: "desc" } });
-
-  const hasCreds =
-    !!process.env.HUAWEI_AGC_CLIENT_ID && !!process.env.HUAWEI_AGC_CLIENT_SECRET;
-  const hasDuckcodingText = !!process.env.DUCKCODING_TEXT_API_KEY;
-  const hasDuckcodingImage = !!process.env.DUCKCODING_IMAGE_API_KEY;
-  const hasAppetize = !!process.env.APPETIZE_API_TOKEN;
 
   return (
     <div className="space-y-8">
@@ -60,16 +55,12 @@ export default async function SettingsPage() {
       </section>
 
       <section className="card">
-        <h2 className="mb-4 text-lg font-semibold">API credentials</h2>
-        <ul className="space-y-2 text-sm">
-          <CredRow ok={hasCreds} label="Huawei AppGallery Connect API (CLIENT_ID + SECRET)" />
-          <CredRow ok={hasDuckcodingText} label="DuckCoding text key (or saved in AI settings)" />
-          <CredRow ok={hasDuckcodingImage} label="DuckCoding image key (or saved in AI settings)" />
-          <CredRow ok={hasAppetize} label="Appetize.io token (optional, real screenshots)" />
-        </ul>
-        <p className="mt-3 text-xs text-neutral-500">
-          Credentials are loaded from environment variables at runtime — see <code>.env.example</code>.
+        <h2 className="mb-1 text-lg font-semibold">Runtime credentials</h2>
+        <p className="mb-4 text-sm text-neutral-500">
+          Database values override environment variables. Secret values are never returned to the browser;
+          leave a secret blank to keep its current value.
         </p>
+        <RuntimeCredentialsForm />
       </section>
 
       <section className="card">
@@ -105,19 +96,5 @@ export default async function SettingsPage() {
         <NewHuaweiAppForm categories={CATEGORIES} />
       </section>
     </div>
-  );
-}
-
-function CredRow({ ok, label }: { ok: boolean; label: string }) {
-  return (
-    <li className="flex items-center gap-2">
-      <span
-        className={`inline-block h-2.5 w-2.5 rounded-full ${ok ? "bg-green-500" : "bg-neutral-300"}`}
-      />
-      <span>{label}</span>
-      <span className={`ms-auto text-xs ${ok ? "text-green-600" : "text-neutral-400"}`}>
-        {ok ? "configured" : "not set"}
-      </span>
-    </li>
   );
 }

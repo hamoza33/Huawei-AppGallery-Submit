@@ -4,6 +4,7 @@ import { NextIntlClientProvider } from "next-intl";
 import { getLocale, getMessages } from "next-intl/server";
 import Link from "next/link";
 import { LocaleSwitcher } from "@/components/LocaleSwitcher";
+import { LogoutButton } from "@/components/LogoutButton";
 
 export const metadata: Metadata = {
   title: "Huawei AppGallery Auto-Publish",
@@ -31,6 +32,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
                 <Link href="/icon-creator" className="hover:underline">Icon Creator</Link>
                 <Link href="/settings" className="hover:underline">Settings</Link>
                 <LocaleSwitcher />
+                <LogoutButton />
               </nav>
             </div>
           </header>

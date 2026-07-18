@@ -18,7 +18,7 @@
 //    NOT writable here, so they are intentionally omitted.
 import { promises as fs } from "fs";
 import path from "path";
-import { huaweiCredsFromEnv, type FastlaneCredentials } from "./fastlane";
+import { getHuaweiCredentials, type FastlaneCredentials } from "./fastlane";
 
 const CONNECT_BASE = "https://connect-api.cloud.huawei.com/api";
 
@@ -68,7 +68,7 @@ export function sanitizeCountries(raw: string | undefined): string | undefined {
 }
 
 export async function getConnectToken(creds?: FastlaneCredentials): Promise<string> {
-  const { clientId, clientSecret } = creds ?? huaweiCredsFromEnv();
+  const { clientId, clientSecret } = creds ?? await getHuaweiCredentials();
   const res = await fetch(`${CONNECT_BASE}/oauth2/v1/token`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -156,7 +156,7 @@ export async function fetchPublishingState(
   appId: string,
   opts: { creds?: FastlaneCredentials; releaseType?: 1 | 3 } = {},
 ): Promise<HuaweiPublishingState> {
-  const creds = opts.creds ?? huaweiCredsFromEnv();
+  const creds = opts.creds ?? await getHuaweiCredentials();
   const token = await getConnectToken(creds);
   const releaseType = opts.releaseType ?? 1;
   const url = `${CONNECT_BASE}/publish/v2/app-info?appId=${encodeURIComponent(appId)}&releaseType=${releaseType}`;
@@ -243,7 +243,7 @@ export async function applyAppInfoTemplate(
     await opts.onLog?.("No app-info template fields configured; skipping");
     return;
   }
-  const creds = opts.creds ?? huaweiCredsFromEnv();
+  const creds = opts.creds ?? await getHuaweiCredentials();
   const token = await getConnectToken(creds);
   const releaseType = opts.releaseType ?? 1;
   await opts.onLog?.(`Applying app-info template: ${Object.keys(payload).join(", ")}`);
@@ -433,7 +433,7 @@ export async function uploadAppIcon(
   lang: string = "en-US",
   opts: ApplyOptions = {},
 ): Promise<void> {
-  const creds = opts.creds ?? huaweiCredsFromEnv();
+  const creds = opts.creds ?? await getHuaweiCredentials();
   const token = await getConnectToken(creds);
 
   // Read the icon file
@@ -535,7 +535,7 @@ export async function uploadScreenshots(
   if (screenshotPaths.length < 3) {
     throw new Error(`Huawei requires at least 3 screenshots, got ${screenshotPaths.length}`);
   }
-  const creds = opts.creds ?? huaweiCredsFromEnv();
+  const creds = opts.creds ?? await getHuaweiCredentials();
   const token = await getConnectToken(creds);
 
   await opts.onLog?.(`Uploading ${screenshotPaths.length} screenshots for locale ${lang}`);
