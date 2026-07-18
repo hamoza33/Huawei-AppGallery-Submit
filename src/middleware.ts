@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { SESSION_COOKIE, verifySession } from "@/lib/auth";
+import { isSameOriginRequest } from "@/lib/request-security";
 
 const PUBLIC_PATHS = new Set(["/login", "/api/auth/login"]);
 
@@ -20,8 +21,7 @@ export async function middleware(request: NextRequest) {
     return NextResponse.redirect(login);
   }
   if (pathname.startsWith("/api/") && !["GET", "HEAD", "OPTIONS"].includes(request.method)) {
-    const origin = request.headers.get("origin");
-    if (!origin || new URL(origin).host !== request.nextUrl.host) {
+    if (!isSameOriginRequest(request)) {
       return NextResponse.json({ error: "Invalid origin" }, { status: 403 });
     }
   }
