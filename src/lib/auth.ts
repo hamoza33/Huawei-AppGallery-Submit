@@ -23,7 +23,7 @@ async function signature(payload: string): Promise<string> {
 }
 
 export async function hashPassword(password: string): Promise<string> {
-  if (password.length < 12) throw new Error("Password must be at least 12 characters");
+  if (password.length < 10) throw new Error("Password must be at least 10 characters");
   const salt = randomBytes(16);
   const derived = (await scrypt(password, salt, 64)) as Buffer;
   return `scrypt$${encode(salt)}$${encode(derived)}`;
