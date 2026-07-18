@@ -9,6 +9,8 @@ const SettingsSchema = z.object({
   texts: z.record(z.string()).optional(),
   rewardItem: z.string().min(1).optional(),
   rewardQuantity: z.string().min(1).optional(),
+  rewardOrientation: z.enum(["Portrait", "Landscape"]).optional(),
+  rewardBonusDisplay: z.enum(["yes", "no"]).optional(),
 });
 
 export async function GET() {
@@ -25,5 +27,7 @@ export async function POST(req: Request) {
     texts: texts as any,
     rewardItem: body.rewardItem,
     rewardQuantity: body.rewardQuantity,
+    rewardOrientation: body.rewardOrientation,
+    rewardBonusDisplay: body.rewardBonusDisplay,
   }));
 }

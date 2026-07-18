@@ -523,15 +523,42 @@ async function pickAdsAppInWizard(page: Page, verified: VerifiedAgcApp) {
   await delay(700);
 }
 
+async function ensureCheckboxAssetTypes(page: Page, required: readonly string[]) {
+  for (const asset of required) {
+    const option = page.locator(".material-type-checkbox label.el-checkbox-button:visible").filter({ hasText: new RegExp(`^${asset.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`) });
+    if (await option.count() !== 1) throw new Error(`Expected one Asset type option ${asset}, found ${await option.count()}.`);
+    const selected = await option.evaluate((element) => element.classList.contains("is-checked") || Boolean(element.querySelector("input")?.checked));
+    if (!selected) await option.click();
+  }
+}
+
+async function chooseExactLabel(page: Page, label: string) {
+  const option = page.locator("label:visible").filter({ hasText: new RegExp(`^${label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "i") });
+  if (await option.count() !== 1) throw new Error(`Expected one selectable option ${label}, found ${await option.count()}.`);
+  const selected = await option.evaluate((element) => element.classList.contains("is-checked") || Boolean(element.querySelector("input")?.checked));
+  if (!selected) await option.click();
+}
+
 async function fillAdUnitForm(page: Page, type: AdUnitType, name: string, settings: AppsAdsSettings) {
   await page.locator('input[placeholder="Enter an ad unit name."]').fill(name);
+
+  const requiredAssets: Partial<Record<AdUnitType, readonly string[]>> = {
+    Interstitial: ["Single image", "Video"],
+    Splash: ["Single image", "Video"],
+    Native: ["Single image", "Three images", "Video", "Text", "Multiple images"],
+    Roll: ["Single image", "Video"],
+  };
+  if (requiredAssets[type]) await ensureCheckboxAssetTypes(page, requiredAssets[type]!);
+
+  if (type === "Rewarded") {
+    await chooseExactLabel(page, settings.rewardOrientation);
+    await chooseExactLabel(page, settings.rewardBonusDisplay);
+  }
 
   const descChoice = page.getByText("By text description", { exact: true });
   if ((await descChoice.count()) === 1) {
     await descChoice.click();
     await delay(300);
-    const singleImage = page.locator(".material-type-checkbox .el-checkbox-button").filter({ hasText: /^Single image$/ });
-    if ((await singleImage.count()) === 1) await singleImage.click().catch(() => undefined);
     const pos = page.locator('input[placeholder="Describe how to find an ad unit."]');
     if ((await pos.count()) === 1) await pos.fill(settings.texts[type]);
   }

@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useMemo, useState } from "react";
 
-const AD_TYPES = ["Splash", "Banner", "Native", "Interstitial", "Rewarded", "Roll"] as const;
+const AD_TYPES = ["Banner", "Interstitial", "Rewarded", "Splash", "Native", "Roll"] as const;
 type Mode = "APP_ONLY" | "ADS_ONLY" | "BOTH";
 
 type Result = {
@@ -10,7 +10,14 @@ type Result = {
 };
 type Run = { id: string; mode: Mode; packages: string[]; status: string; errorMessage?: string | null; createdAt: string; results: Result[] };
 
-type Settings = { fingerprint: string; texts: Record<(typeof AD_TYPES)[number], string>; rewardItem: string; rewardQuantity: string };
+type Settings = {
+  fingerprint: string;
+  texts: Record<(typeof AD_TYPES)[number], string>;
+  rewardItem: string;
+  rewardQuantity: string;
+  rewardOrientation: "Portrait" | "Landscape";
+  rewardBonusDisplay: "yes" | "no";
+};
 
 export function AppsAdsCreator({ initialRuns }: { initialRuns: Run[] }) {
   const [packages, setPackages] = useState("");
@@ -21,6 +28,7 @@ export function AppsAdsCreator({ initialRuns }: { initialRuns: Run[] }) {
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [selectedResults, setSelectedResults] = useState<string[]>([]);
 
   const active = useMemo(() => runs.some((r) => ["QUEUED", "RUNNING"].includes(r.status)), [runs]);
 
@@ -100,6 +108,11 @@ export function AppsAdsCreator({ initialRuns }: { initialRuns: Run[] }) {
           <div className="grid gap-4 sm:grid-cols-2">
             <div><label className="label">Reward item</label><input className="input text-sm" value={settings.rewardItem} onChange={(e) => setSettings({ ...settings, rewardItem: e.target.value })} /></div>
             <div><label className="label">Reward quantity</label><input className="input text-sm" value={settings.rewardQuantity} onChange={(e) => setSettings({ ...settings, rewardQuantity: e.target.value })} /></div>
+            <div><label className="label">Rewarded screen orientation</label><select className="input text-sm" value={settings.rewardOrientation} onChange={(e) => setSettings({ ...settings, rewardOrientation: e.target.value as Settings["rewardOrientation"] })}><option value="Portrait">Portrait</option><option value="Landscape">Landscape</option></select></div>
+            <div><label className="label">Whether bonus content is displayed in the Rewarded ad</label><select className="input text-sm" value={settings.rewardBonusDisplay} onChange={(e) => setSettings({ ...settings, rewardBonusDisplay: e.target.value as Settings["rewardBonusDisplay"] })}><option value="yes">yes</option><option value="no">no</option></select></div>
+          </div>
+          <div className="rounded-lg border border-neutral-200 bg-neutral-50 p-3 text-sm text-neutral-600">
+            Asset types applied automatically: <strong>Interstitial, Splash, and Roll</strong> use Single image + Video; <strong>Native</strong> uses all five asset types.
           </div>
           <div className="grid gap-4 sm:grid-cols-2">
             {AD_TYPES.map((type) => <div key={type}><label className="label">{type} mandatory text</label><textarea className="input min-h-24 text-sm" value={settings.texts[type]} onChange={(e) => setSettings({ ...settings, texts: { ...settings.texts, [type]: e.target.value } })} /></div>)}
@@ -112,8 +125,15 @@ export function AppsAdsCreator({ initialRuns }: { initialRuns: Run[] }) {
       {status && <p className="text-sm text-green-600">{status}</p>}
 
       <section className="card">
-        <div className="mb-4 flex items-center justify-between"><h2 className="text-lg font-semibold">Recent Apps and Ads runs</h2><button className="btn btn-secondary text-xs" onClick={refreshRuns}>Refresh</button></div>
-        {runs.length === 0 ? <p className="text-sm text-neutral-500">No runs yet.</p> : <div className="space-y-4">{runs.map((run) => <RunCard key={run.id} run={run} onRetry={retryRun} retryBusy={busy} />)}</div>}
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-lg font-semibold">Recent Apps and Ads runs</h2>
+          <div className="flex flex-wrap gap-2">
+            <a className="btn btn-secondary text-xs" href="/api/apps-ads/export">Export all games</a>
+            <a className={`btn btn-secondary text-xs ${selectedResults.length ? "" : "pointer-events-none opacity-50"}`} href={selectedResults.length ? `/api/apps-ads/export?ids=${encodeURIComponent(selectedResults.join(","))}` : "#"}>Export selected ({selectedResults.length})</a>
+            <button className="btn btn-secondary text-xs" onClick={refreshRuns}>Refresh</button>
+          </div>
+        </div>
+        {runs.length === 0 ? <p className="text-sm text-neutral-500">No runs yet.</p> : <div className="space-y-4">{runs.map((run) => <RunCard key={run.id} run={run} onRetry={retryRun} retryBusy={busy} selectedResults={selectedResults} onToggleResult={(id) => setSelectedResults((old) => old.includes(id) ? old.filter((value) => value !== id) : [...old, id])} />)}</div>}
       </section>
     </div>
   );
@@ -123,7 +143,7 @@ function ModeButton({ mode, value, label, onClick }: { mode: Mode; value: Mode; 
   return <button type="button" onClick={() => onClick(value)} className={`rounded-lg border px-4 py-3 text-left text-sm ${mode === value ? "border-brand bg-brand/10 text-brand" : "border-neutral-200 bg-white hover:border-brand"}`}>{label}</button>;
 }
 
-function RunCard({ run, onRetry, retryBusy }: { run: Run; onRetry: (id: string) => void; retryBusy: boolean }) {
+function RunCard({ run, onRetry, retryBusy, selectedResults, onToggleResult }: { run: Run; onRetry: (id: string) => void; retryBusy: boolean; selectedResults: string[]; onToggleResult: (id: string) => void }) {
   const canRetry = ["FAILED", "PARTIAL"].includes(run.status);
-  return <div className="rounded-lg border border-neutral-200 p-4"><div className="mb-3 flex flex-wrap items-center gap-2"><span className="font-mono text-xs text-neutral-500">{run.id}</span><span className="rounded-full bg-neutral-100 px-2 py-0.5 text-xs">{run.mode}</span><span className="rounded-full bg-neutral-100 px-2 py-0.5 text-xs">{run.status}</span>{run.errorMessage && <span className="text-xs text-red-600">{run.errorMessage}</span>}{canRetry && <button className="btn btn-secondary text-xs" disabled={retryBusy} onClick={() => onRetry(run.id)}>Retry failed</button>}</div><div className="overflow-x-auto"><table className="w-full text-sm"><thead className="text-left text-neutral-500"><tr><th className="py-2">Package</th><th className="py-2">Project/App</th><th className="py-2">Status</th><th className="py-2">Step</th><th className="py-2">Ad IDs</th></tr></thead><tbody>{run.results.map((r) => <tr key={r.id} className="border-t"><td className="py-2 font-mono text-xs">{r.packageName}</td><td className="py-2">{r.projectName}<div className="font-mono text-xs text-neutral-400">{r.agcAppId || ""}</div></td><td className="py-2">{r.status}{r.errorMessage && <div className="max-w-sm text-xs text-red-600">{r.errorMessage}</div>}</td><td className="py-2 text-xs text-neutral-500">{r.step || "—"}</td><td className="py-2">{r.adUnitIds ? <pre className="max-w-sm whitespace-pre-wrap rounded bg-neutral-50 p-2 text-xs">{JSON.stringify(r.adUnitIds, null, 2)}</pre> : "—"}</td></tr>)}</tbody></table></div></div>;
+  return <div className="rounded-lg border border-neutral-200 p-4"><div className="mb-3 flex flex-wrap items-center gap-2"><span className="font-mono text-xs text-neutral-500">{run.id}</span><span className="rounded-full bg-neutral-100 px-2 py-0.5 text-xs">{run.mode}</span><span className="rounded-full bg-neutral-100 px-2 py-0.5 text-xs">{run.status}</span>{run.errorMessage && <span className="text-xs text-red-600">{run.errorMessage}</span>}{canRetry && <button className="btn btn-secondary text-xs" disabled={retryBusy} onClick={() => onRetry(run.id)}>Retry failed</button>}</div><div className="overflow-x-auto"><table className="w-full text-sm"><thead className="text-left text-neutral-500"><tr><th className="py-2 pr-2">Select</th><th className="py-2">Package</th><th className="py-2">Project/App</th><th className="py-2">Status</th><th className="py-2">Step</th><th className="py-2">Ad IDs</th></tr></thead><tbody>{run.results.map((r) => <tr key={r.id} className="border-t"><td className="py-2 pr-2"><input type="checkbox" aria-label={`Select ${r.projectName}`} checked={selectedResults.includes(r.id)} onChange={() => onToggleResult(r.id)} /></td><td className="py-2 font-mono text-xs">{r.packageName}</td><td className="py-2">{r.projectName}<div className="font-mono text-xs text-neutral-400">{r.agcAppId || ""}</div></td><td className="py-2">{r.status}{r.errorMessage && <div className="max-w-sm text-xs text-red-600">{r.errorMessage}</div>}</td><td className="py-2 text-xs text-neutral-500">{r.step || "—"}</td><td className="py-2">{r.adUnitIds ? <div className="max-w-sm rounded bg-neutral-50 p-2 text-xs">{AD_TYPES.map((type) => r.adUnitIds?.[type] ? <div key={type}><strong>{type}:</strong> <span className="font-mono">{r.adUnitIds[type]}</span></div> : null)}</div> : "—"}</td></tr>)}</tbody></table></div></div>;
 }
