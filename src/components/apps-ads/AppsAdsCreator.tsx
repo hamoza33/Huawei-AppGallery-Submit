@@ -145,5 +145,48 @@ function ModeButton({ mode, value, label, onClick }: { mode: Mode; value: Mode; 
 
 function RunCard({ run, onRetry, retryBusy, selectedResults, onToggleResult }: { run: Run; onRetry: (id: string) => void; retryBusy: boolean; selectedResults: string[]; onToggleResult: (id: string) => void }) {
   const canRetry = ["FAILED", "PARTIAL"].includes(run.status);
-  return <div className="rounded-lg border border-neutral-200 p-4"><div className="mb-3 flex flex-wrap items-center gap-2"><span className="font-mono text-xs text-neutral-500">{run.id}</span><span className="rounded-full bg-neutral-100 px-2 py-0.5 text-xs">{run.mode}</span><span className="rounded-full bg-neutral-100 px-2 py-0.5 text-xs">{run.status}</span>{run.errorMessage && <span className="text-xs text-red-600">{run.errorMessage}</span>}{canRetry && <button className="btn btn-secondary text-xs" disabled={retryBusy} onClick={() => onRetry(run.id)}>Retry failed</button>}</div><div className="overflow-x-auto"><table className="w-full text-sm"><thead className="text-left text-neutral-500"><tr><th className="py-2 pr-2">Select</th><th className="py-2">Package</th><th className="py-2">Project/App</th><th className="py-2">Status</th><th className="py-2">Step</th><th className="py-2">Ad IDs</th></tr></thead><tbody>{run.results.map((r) => <tr key={r.id} className="border-t"><td className="py-2 pr-2"><input type="checkbox" aria-label={`Select ${r.projectName}`} checked={selectedResults.includes(r.id)} onChange={() => onToggleResult(r.id)} /></td><td className="py-2 font-mono text-xs">{r.packageName}</td><td className="py-2">{r.projectName}<div className="font-mono text-xs text-neutral-400">{r.agcAppId || ""}</div></td><td className="py-2">{r.status}{r.errorMessage && <div className="max-w-sm text-xs text-red-600">{r.errorMessage}</div>}</td><td className="py-2 text-xs text-neutral-500">{r.step || "—"}</td><td className="py-2">{r.adUnitIds ? <div className="max-w-sm rounded bg-neutral-50 p-2 text-xs">{AD_TYPES.map((type) => r.adUnitIds?.[type] ? <div key={type}><strong>{type}:</strong> <span className="font-mono">{r.adUnitIds[type]}</span></div> : null)}</div> : "—"}</td></tr>)}</tbody></table></div></div>;
+  return <div className="rounded-lg border border-neutral-200 p-4"><div className="mb-3 flex flex-wrap items-center gap-2"><span className="font-mono text-xs text-neutral-500">{run.id}</span><span className="rounded-full bg-neutral-100 px-2 py-0.5 text-xs">{run.mode}</span><span className="rounded-full bg-neutral-100 px-2 py-0.5 text-xs">{run.status}</span>{run.errorMessage && <span className="text-xs text-red-600">{run.errorMessage}</span>}{canRetry && <button className="btn btn-secondary text-xs" disabled={retryBusy} onClick={() => onRetry(run.id)}>Retry failed</button>}</div><div className="overflow-x-auto"><table className="w-full text-sm"><thead className="text-left text-neutral-500"><tr><th className="py-2 pr-2">Select</th><th className="py-2">Package</th><th className="py-2">Project/App</th><th className="py-2">Status</th><th className="py-2">Step</th><th className="py-2">Ad IDs</th></tr></thead><tbody>{run.results.map((r) => <tr key={r.id} className="border-t align-top"><td className="py-3 pr-2"><input type="checkbox" aria-label={`Select ${r.projectName}`} checked={selectedResults.includes(r.id)} onChange={() => onToggleResult(r.id)} /></td><td className="py-3 pr-4 font-mono text-xs">{r.packageName}</td><td className="py-3 pr-4">{r.projectName}<div className="font-mono text-xs text-neutral-400">{r.agcAppId || ""}</div></td><td className="py-3 pr-4">{r.status}{r.errorMessage && <div className="max-w-sm text-xs text-red-600">{r.errorMessage}</div>}</td><td className="py-3 pr-4 text-xs text-neutral-500">{r.step || "—"}</td><td className="min-w-[390px] py-3">{r.adUnitIds ? <AdIdGrid resultId={r.id} ids={r.adUnitIds} /> : "—"}</td></tr>)}</tbody></table></div></div>;
+}
+
+function AdIdGrid({ resultId, ids }: { resultId: string; ids: Record<string, string> }) {
+  const [copiedType, setCopiedType] = useState<string | null>(null);
+  const availableIds = AD_TYPES.filter((type) => ids[type]);
+
+  async function copyId(type: string, id: string) {
+    try {
+      await navigator.clipboard.writeText(id);
+      setCopiedType(type);
+      window.setTimeout(() => setCopiedType((current) => current === type ? null : current), 1600);
+    } catch {
+      setCopiedType(null);
+    }
+  }
+
+  if (!availableIds.length) return <>—</>;
+
+  return (
+    <div className="overflow-hidden rounded-lg border border-neutral-200 bg-white shadow-sm">
+      <div className="grid grid-cols-[120px_minmax(160px,1fr)_88px] bg-neutral-100 text-[11px] font-semibold uppercase tracking-wide text-neutral-500">
+        <span className="border-r border-neutral-200 px-3 py-2.5">Format</span>
+        <span className="border-r border-neutral-200 px-3 py-2.5">Ad unit ID</span>
+        <span className="px-3 py-2.5 text-center">Action</span>
+      </div>
+      {availableIds.map((type) => {
+        const id = ids[type];
+        const copied = copiedType === type;
+        return (
+          <div key={type} className="grid grid-cols-[120px_minmax(160px,1fr)_88px] items-stretch border-t border-neutral-200 even:bg-neutral-50/70">
+            <span className="flex items-center border-r border-neutral-200 px-3 py-3 font-medium text-neutral-700">{type}</span>
+            <code className="flex select-all items-center break-all border-r border-neutral-200 px-3 py-3 text-xs font-semibold text-neutral-900">{id}</code>
+            <span className="flex items-center justify-center px-2 py-2">
+              <button type="button" onClick={() => copyId(type, id)} aria-label={`Copy ${type} ad ID`} className={`w-full rounded-md border px-2 py-1.5 text-xs font-medium transition-colors ${copied ? "border-green-300 bg-green-50 text-green-700" : "border-neutral-300 bg-white text-neutral-700 hover:border-brand hover:text-brand"}`}>
+                {copied ? "Copied!" : "Copy"}
+              </button>
+            </span>
+          </div>
+        );
+      })}
+      <span className="sr-only">Ad IDs for result {resultId}</span>
+    </div>
+  );
 }
