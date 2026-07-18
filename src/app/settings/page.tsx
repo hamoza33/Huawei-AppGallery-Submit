@@ -2,6 +2,7 @@ import { prisma } from "@/lib/db";
 import { NewHuaweiAppForm } from "@/components/NewHuaweiAppForm";
 import { AiSettingsForm } from "@/components/AiSettingsForm";
 import { AppTemplateForm } from "@/components/AppTemplateForm";
+import { ScreenshotStyleForm } from "@/components/ScreenshotStyleForm";
 
 export const dynamic = "force-dynamic";
 
@@ -36,6 +37,15 @@ export default async function SettingsPage() {
           Configure separate text and image keys and change either model when needed.
         </p>
         <AiSettingsForm />
+      </section>
+
+      <section className="card">
+        <h2 className="mb-1 text-lg font-semibold">Default screenshot style</h2>
+        <p className="mb-4 text-sm text-neutral-500">
+          Choose the visual direction applied automatically to every new AI screenshot campaign.
+          Add custom direction to refine a preset, or choose Custom style to use only your text.
+        </p>
+        <ScreenshotStyleForm />
       </section>
 
       <section className="card">

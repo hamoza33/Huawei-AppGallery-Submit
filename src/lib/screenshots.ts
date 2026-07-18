@@ -15,6 +15,7 @@ import type { ParsedApk } from "./apk-parser";
 import { runAppetizeScreenshots } from "./appetize";
 import { runVmosCloudScreenshots } from "./vmoscloud-screenshots";
 import { generateAiScreenshots } from "./ai-screenshots";
+import { resolveScreenshotStyle } from "./screenshot-style";
 
 export type ScreenshotSource = "emulator" | "template" | "ai";
 
@@ -125,9 +126,14 @@ export async function generateScreenshots(
   // ---- AI providers ----
   if (source === "ai_openai" || source === "ai_gemini") {
     try {
+      const style = await resolveScreenshotStyle();
+      const styleMessage = `Screenshot style: ${style.name} (${style.id}, ${style.source})`;
+      console.info(styleMessage);
+      await opts?.onProgress?.(styleMessage);
       const shots = await generateAiScreenshots(apk, outDir, taglines, {
         provider: source,
         customPrompt: opts?.customPrompt,
+        stylePrompt: style.prompt,
         onProgress: opts?.onProgress,
       });
       if (shots.length === 4) return shots;

@@ -16,16 +16,19 @@ export type AiProvider = "ai_openai" | "ai_gemini";
 
 export function aiImageModelLabel(): string { return "DuckCoding gpt-image-2"; }
 
-export function screenshotPrompt(template: string, appName: string, scene: string, tagline?: string, customPrompt?: string | null): string {
+export function screenshotPrompt(template: string, appName: string, scene: string, tagline?: string, customPrompt?: string | null, stylePrompt?: string | null): string {
   return renderPromptTemplate(template, {
     appName,
     scene,
     tagline: tagline ? `Use this benefit as supporting creative direction: "${tagline}".` : "",
-    customContext: customPrompt?.trim() ? `Additional factual creative context: ${customPrompt.trim()}.` : "",
+    customContext: [
+      stylePrompt?.trim() ? `CAMPAIGN ART DIRECTION (apply consistently to all four frames): ${stylePrompt.trim()}` : "",
+      customPrompt?.trim() ? `Additional factual creative context: ${customPrompt.trim()}.` : "",
+    ].filter(Boolean).join("\n\n"),
   });
 }
 
-export function buildScreenshotPrompts(template: string, apk: ParsedApk, count: number, taglines: string[], customPrompt?: string | null): string[] {
+export function buildScreenshotPrompts(template: string, apk: ParsedApk, count: number, taglines: string[], customPrompt?: string | null, stylePrompt?: string | null): string[] {
   const appName = apk.label || apk.packageName || "App";
   const appHint = `${appName} ${apk.packageName}`.toLowerCase();
   const isMakeoverGame = /makeup|make-up|dress.?up|fashion|beauty|salon|hair|stylist/.test(appHint);
@@ -42,7 +45,7 @@ export function buildScreenshotPrompts(template: string, apk: ParsedApk, count: 
         "CUSTOMIZATION OR PROGRESSION IN PROGRESS — show choices, upgrades, variety, progress, or transformation with a new environment and composition; do not reuse earlier poses or backgrounds",
         "FINAL RESULT OR ACHIEVEMENT — show the satisfying completed outcome or reward in the only celebratory reveal frame, with a distinct wide or full-body composition",
       ];
-  return scenes.slice(0, Math.min(count, FRAME_COUNT)).map((scene, index) => screenshotPrompt(template, appName, scene, taglines[index], customPrompt));
+  return scenes.slice(0, Math.min(count, FRAME_COUNT)).map((scene, index) => screenshotPrompt(template, appName, scene, taglines[index], customPrompt, stylePrompt));
 }
 
 interface ImageResponse { data?: Array<{ b64_json?: string; url?: string }> }
@@ -102,13 +105,14 @@ export interface AiScreenshotsOpts {
   provider: AiProvider;
   count?: number;
   customPrompt?: string | null;
+  stylePrompt?: string | null;
   onProgress?: (msg: string) => Promise<void> | void;
 }
 
 export async function generateAiScreenshots(apk: ParsedApk, outDir: string, taglines: string[], opts: AiScreenshotsOpts): Promise<GeneratedScreenshot[]> {
   await fs.mkdir(outDir, { recursive: true });
   const templates = await getPromptTemplates();
-  const prompts = buildScreenshotPrompts(templates.screenshots, apk, FRAME_COUNT, taglines, opts.customPrompt);
+  const prompts = buildScreenshotPrompts(templates.screenshots, apk, FRAME_COUNT, taglines, opts.customPrompt, opts.stylePrompt);
   const results: GeneratedScreenshot[] = [];
   let identityReference: Buffer | null = null;
 
