@@ -10,16 +10,24 @@ export default async function UploadDetailPage({
   params: Promise<{ id: string }>;
 }) {
   const { id } = await params;
-  const upload = await prisma.upload.findUnique({
-    where: { id },
-    include: {
-      huaweiApp: true,
-      localizations: { orderBy: { locale: "asc" } },
-      screenshots: { orderBy: { ordering: "asc" } },
-      events: { orderBy: { createdAt: "desc" }, take: 100 },
-    },
-  });
+  const [upload, publishStepEvents] = await Promise.all([
+    prisma.upload.findUnique({
+      where: { id },
+      include: {
+        huaweiApp: true,
+        localizations: { orderBy: { locale: "asc" } },
+        screenshots: { orderBy: { ordering: "asc" } },
+        events: { orderBy: { createdAt: "desc" }, take: 100 },
+      },
+    }),
+    prisma.uploadEvent.findMany({
+      where: { uploadId: id, message: { contains: "[step:publish:" } },
+      orderBy: { createdAt: "desc" },
+    }),
+  ]);
   if (!upload) notFound();
+  const eventsById = new Map([...upload.events, ...publishStepEvents].map((event) => [event.id, event]));
+  const completeEvents = [...eventsById.values()].sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
 
   const serializable = {
     id: upload.id,
@@ -50,7 +58,7 @@ export default async function UploadDetailPage({
       height: s.height,
       source: s.source,
     })),
-    events: upload.events.map((e) => ({
+    events: completeEvents.map((e) => ({
       id: e.id,
       level: e.level,
       message: e.message,
