@@ -27,6 +27,8 @@ export default async function RootLayout({ children }: { children: React.ReactNo
               </Link>
               <nav className="flex items-center gap-4 text-sm">
                 <Link href="/" className="hover:underline">Dashboard</Link>
+                <Link href="/analyze" className="hover:underline">APK Analyzer</Link>
+                <Link href="/icon-creator" className="hover:underline">Icon Creator</Link>
                 <Link href="/settings" className="hover:underline">Settings</Link>
                 <LocaleSwitcher />
               </nav>

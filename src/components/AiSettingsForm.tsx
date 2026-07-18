@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
 
-type PromptKind = "description" | "shortDescription" | "screenshots";
+type PromptKind = "description" | "shortDescription" | "screenshots" | "iconCreator";
 interface KeyState { fromDb: boolean; fromEnv: boolean }
 interface SettingsView {
   textProvider: "duckcoding";
@@ -19,6 +19,7 @@ const PROMPT_META: Array<{ kind: PromptKind; label: string; help: string; rows: 
   { kind: "description", label: "Full description prompt", help: "Controls the 4,500–5,500 character Huawei AppGallery description, leaving translation headroom below Huawei's 8,000-character maximum.", rows: 10 },
   { kind: "shortDescription", label: "Short description prompt", help: "Controls the store summary. The generated result is still validated at 80 characters maximum.", rows: 6 },
   { kind: "screenshots", label: "Screenshots prompt", help: "Used for each of the four images. The first image anchors character identity; later images preserve that face while changing concept, activity, outfit, pose, background, and composition.", rows: 10 },
+  { kind: "iconCreator", label: "Icon Game Creator base prompt", help: "Persistent base instructions for every 512 × 512 game icon. The selected style is inserted through {style}.", rows: 9 },
 ];
 
 export function AiSettingsForm() {
@@ -27,7 +28,7 @@ export function AiSettingsForm() {
   const [imageModel, setImageModel] = useState("gpt-image-2");
   const [textKey, setTextKey] = useState("");
   const [imageKey, setImageKey] = useState("");
-  const [prompts, setPrompts] = useState<Record<PromptKind, string>>({ description: "", shortDescription: "", screenshots: "" });
+  const [prompts, setPrompts] = useState<Record<PromptKind, string>>({ description: "", shortDescription: "", screenshots: "", iconCreator: "" });
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -98,7 +99,7 @@ export function AiSettingsForm() {
 
       <div className="border-t border-neutral-200 pt-6">
         <h3 className="text-base font-semibold">Generation prompt templates</h3>
-        <p className="mt-1 text-sm text-neutral-500">View and edit the prompts used for every upload. Keep <code>{"{appName}"}</code> in every template; it is replaced automatically with the uploaded app/game name.</p>
+        <p className="mt-1 text-sm text-neutral-500">View and edit the prompts used for uploads and icon creation. Keep <code>{"{appName}"}</code> in every template; it is replaced automatically with the app/game name.</p>
         <div className="mt-5 space-y-6">
           {PROMPT_META.map(({ kind, label, help, rows }) => (
             <div key={kind} className="rounded-md border border-neutral-200 p-4">
