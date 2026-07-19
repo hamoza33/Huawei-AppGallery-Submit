@@ -1,7 +1,7 @@
 // Lightweight DB-polling worker. Picks up queued jobs and runs them.
 // Run with: `npm run worker` (separate process from Next.js).
 import { prisma } from "../lib/db";
-import { runPreparationPipeline, publishApprovedUpload } from "../lib/workflow";
+import { runPreparationPipeline, publishApprovedUpload, stepGenerateMetadata, stepTranslate, stepGenerateScreenshots, stepReadyForReview } from "../lib/workflow";
 import { cleanupExpiredApks } from "../lib/cleanup";
 import { processAppsAdsRun } from "../lib/apps-ads/runner";
 
@@ -83,10 +83,17 @@ async function processOneJob() {
   try {
     if (job.kind === "PARSE_APK") {
       await runPreparationPipeline(job.uploadId);
+    } else if (job.kind === "GENERATE_METADATA") {
+      await stepGenerateMetadata(job.uploadId);
+      await stepTranslate(job.uploadId);
+      await stepReadyForReview(job.uploadId);
+    } else if (job.kind === "GENERATE_SCREENSHOTS") {
+      await stepGenerateScreenshots(job.uploadId);
+      await stepReadyForReview(job.uploadId);
     } else if (job.kind === "PUBLISH_TO_HUAWEI") {
       await publishApprovedUpload(job.uploadId);
     } else {
-      // Other kinds are subsumed in PARSE_APK pipeline; mark succeeded.
+      // Standalone translation is currently subsumed by metadata regeneration.
     }
     await prisma.job.update({
       where: { id: job.id },

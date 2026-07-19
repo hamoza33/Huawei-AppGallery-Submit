@@ -11,6 +11,7 @@
 import { promises as fs } from "fs";
 import path from "path";
 import sharp from "sharp";
+import { createWorker, PSM, type Worker } from "tesseract.js";
 import { vmosClientFromEnv, VmosCloudClient, VmosCloudError } from "./vmoscloud";
 import type { GeneratedScreenshot } from "./screenshots";
 import { getRuntimeCredentials } from "./credentials";
@@ -73,6 +74,28 @@ async function areNearDuplicates(firstPath: string, secondPath: string): Promise
     sharp(secondPath).resize(180, 320, { fit: "fill" }).greyscale().raw().toBuffer(),
   ]);
   return normalizedPixelDelta(first, second) < 0.012;
+}
+
+const ACTION_WORDS = /^(play|start|continue|next|skip|allow|accept|ok|yes|enter|begin|go|level|select|close|later|no thanks)$/i;
+
+async function detectActionPoint(worker: Worker, imagePath: string): Promise<[number, number] | null> {
+  const recognized = await worker.recognize(
+    imagePath,
+    {},
+    { blocks: true, text: true, tsv: true },
+  );
+  const words = recognized.data.blocks
+    ?.flatMap((block) => block.paragraphs)
+    .flatMap((paragraph) => paragraph.lines)
+    .flatMap((line) => line.words) ?? [];
+  const candidate = words
+    .filter((word) => word.confidence >= 40 && ACTION_WORDS.test(word.text.trim()))
+    .sort((a, b) => b.confidence - a.confidence)[0];
+  if (!candidate) return null;
+  return [
+    Math.round((candidate.bbox.x0 + candidate.bbox.x1) / 2),
+    Math.round((candidate.bbox.y0 + candidate.bbox.y1) / 2),
+  ];
 }
 
 async function fetchAndNormalize(
@@ -152,7 +175,9 @@ export async function runVmosCloudScreenshots(
     //    successive frames show different stages of the app.
     const count = opts.count ?? 5;
     const results: GeneratedScreenshot[] = [];
-    const dwell = opts.betweenFramesMs ?? 3000;
+    const dwell = opts.betweenFramesMs ?? 7000;
+    const ocrWorker = await createWorker("eng");
+    await ocrWorker.setParameters({ tessedit_pageseg_mode: PSM.SPARSE_TEXT });
 
     // Start with conservative taps and then try a small grid of likely primary
     // controls. The grid is app-agnostic but remains inside the content area.
@@ -196,15 +221,23 @@ export async function runVmosCloudScreenshots(
             results[results.length - 1].path,
             results[results.length - 2].path,
           );
+          const currentFrame = results[results.length - 1]?.path;
+          const ocrPoint = currentFrame ? await detectActionPoint(ocrWorker, currentFrame).catch(() => null) : null;
           const pointIndex = repeated ? Math.min(i + 1, navigationPoints.length - 1) : i;
-          const [x, y] = navigationPoints[pointIndex % navigationPoints.length];
-          await client.simulateTap(padCode, x, y);
+          const [x, y] = ocrPoint ?? navigationPoints[pointIndex % navigationPoints.length];
+          // VMOS simulateTouch reports success on this pad without delivering
+          // the event to full-screen Cocos games. Its shell channel is more
+          // reliable and still requires no SDK inside the APK.
+          const touchResults = await client.asyncCmd([padCode], `input tap ${Math.round(x)} ${Math.round(y)}`);
+          const touchTaskId = touchResults[0]?.taskId;
+          if (touchTaskId) await client.waitForPadTask(touchTaskId, { timeoutMs: 60_000 });
         } catch {
           /* non-fatal — best-effort navigation */
         }
         await new Promise((r) => setTimeout(r, dwell));
       }
     }
+    await ocrWorker.terminate();
     return results;
   } finally {
     // 4. Cleanup

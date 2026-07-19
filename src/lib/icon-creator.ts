@@ -9,6 +9,21 @@ export const ICON_SIZE = 512;
 const ICON_STORE_DIR = process.env.ICON_STORE_DIR || path.join(process.cwd(), "uploads", "icons");
 const ICON_MAX_BYTES = 10 * 1024 * 1024;
 
+const ICON_CORNER_RADIUS = 108;
+
+function roundedMask(): Buffer {
+  return Buffer.from(`<svg width="${ICON_SIZE}" height="${ICON_SIZE}" viewBox="0 0 ${ICON_SIZE} ${ICON_SIZE}"><rect width="${ICON_SIZE}" height="${ICON_SIZE}" rx="${ICON_CORNER_RADIUS}" ry="${ICON_CORNER_RADIUS}" fill="white"/></svg>`);
+}
+
+async function normalizeRoundedIcon(source: Buffer): Promise<Buffer> {
+  return sharp(source)
+    .resize(ICON_SIZE, ICON_SIZE, { fit: "cover", position: "centre" })
+    .ensureAlpha()
+    .composite([{ input: roundedMask(), blend: "dest-in" }])
+    .png()
+    .toBuffer();
+}
+
 export const ICON_STYLES = [
   { id: "3d-casual", label: "3D Casual", description: "Colorful, rounded, polished mobile-game render with a prominent mascot or hero character" },
   { id: "kids", label: "Kids", description: "Friendly, playful shapes and cheerful primary colors with a visible character mascot" },
@@ -90,10 +105,7 @@ export async function generateGameIcon(gameName: string, styleId: IconStyleId): 
     }),
   });
   const source = await readGeneratedImage(response);
-  return sharp(source)
-    .resize(ICON_SIZE, ICON_SIZE, { fit: "cover", position: "centre" })
-    .png()
-    .toBuffer();
+  return normalizeRoundedIcon(source);
 }
 
 export async function saveGeneratedIcon(gameName: string, styleId: IconStyleId, image: Buffer) {
@@ -101,7 +113,7 @@ export async function saveGeneratedIcon(gameName: string, styleId: IconStyleId, 
   await fs.mkdir(ICON_STORE_DIR, { recursive: true });
   const fileName = `${Date.now()}-${Math.random().toString(36).slice(2, 10)}.png`;
   const filePath = path.join(ICON_STORE_DIR, fileName);
-  const normalized = await sharp(image).resize(ICON_SIZE, ICON_SIZE, { fit: "cover", position: "centre" }).png().toBuffer();
+  const normalized = await normalizeRoundedIcon(image);
   await fs.writeFile(filePath, normalized);
   const stat = await fs.stat(filePath);
   return prisma.generatedIcon.create({

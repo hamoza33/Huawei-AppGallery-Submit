@@ -41,6 +41,7 @@ export default function AnalyzePage() {
   const [progress, setProgress] = useState(0);
   const [tab, setTab] = useState<"upload" | "link">("upload");
   const [url, setUrl] = useState("");
+  const [sdkFilter, setSdkFilter] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<AnalyzeResult | null>(null);
   const [history, setHistory] = useState<AnalyzeResult[]>([]);
@@ -91,11 +92,15 @@ export default function AnalyzePage() {
   }
 
   async function analyzeLink() {
-    const trimmed = url.trim();
+    const urls = url.split(/\r?\n/).map((item) => item.trim()).filter(Boolean);
     setError(null);
     setResult(null);
-    if (!trimmed) {
-      setError("Paste a Huawei AppGallery public link.");
+    if (urls.length === 0) {
+      setError("Paste at least one Huawei AppGallery public link.");
+      return;
+    }
+    if (urls.length > 20) {
+      setError("Analyze up to 20 links at once.");
       return;
     }
     setBusy(true);
@@ -104,12 +109,20 @@ export default function AnalyzePage() {
       const res = await fetch("/api/analyze", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ url: trimmed }),
+        body: JSON.stringify(urls.length === 1 ? { url: urls[0] } : { urls }),
       });
-      const data = (await res.json()) as AnalyzeResult & { error?: string };
+      const data = (await res.json()) as AnalyzeResult & { error?: string; results?: Array<{ url: string; analysis?: AnalyzeResult; error?: string }> };
       if (!res.ok) throw new Error(data.error || "Analysis failed");
-      setResult(data);
-      setHistory((prev) => [data, ...prev.filter((item) => item.id !== data.id)].slice(0, 100));
+      if (data.results) {
+        const completed = data.results.flatMap((item) => item.analysis ? [item.analysis] : []);
+        const failed = data.results.filter((item) => item.error);
+        if (completed[0]) setResult(completed[0]);
+        setHistory((prev) => [...completed, ...prev.filter((item) => !completed.some((done) => done.id === item.id))].slice(0, 100));
+        if (failed.length) setError(`${failed.length} of ${data.results.length} links failed: ${failed.map((item) => `${item.url}: ${item.error}`).join(" | ")}`);
+      } else {
+        setResult(data);
+        setHistory((prev) => [data, ...prev.filter((item) => item.id !== data.id)].slice(0, 100));
+      }
       setUrl("");
     } catch (e) {
       setError(e instanceof Error ? e.message : "Analysis failed");
@@ -119,6 +132,8 @@ export default function AnalyzePage() {
     }
   }
 
+  const sdkOptions = useMemo(() => [...new Set(history.flatMap((item) => item.sdks.map((sdk) => sdk.name)))].sort(), [history]);
+  const filteredHistory = useMemo(() => sdkFilter ? history.filter((item) => item.sdks.some((sdk) => sdk.name === sdkFilter)) : history, [history, sdkFilter]);
   const deletedCount = useMemo(() => history.filter((item) => item.apkDeletedAt).length, [history]);
 
   return (
@@ -144,9 +159,9 @@ export default function AnalyzePage() {
           </div>
         ) : (
           <div className="space-y-3">
-            <input className="input font-mono text-xs" placeholder="https://appgallery.huawei.com/app/C115313535" value={url} onChange={(e) => setUrl(e.target.value)} />
-            <button className="rounded-md bg-brand px-4 py-2 text-sm font-medium text-white disabled:opacity-50" disabled={busy} onClick={analyzeLink}>{busy ? "Fetching & analyzing…" : "Fetch & analyze link"}</button>
-            <p className="text-xs text-neutral-500">Only public Huawei hosts are allowed. Redirects, size, and time are constrained on the server.</p>
+            <textarea className="textarea min-h-32 font-mono text-xs" placeholder={"https://appgallery.huawei.com/app/C115313535\nhttps://appgallery.huawei.com/app/C106108165"} value={url} onChange={(e) => setUrl(e.target.value)} />
+            <button className="rounded-md bg-brand px-4 py-2 text-sm font-medium text-white disabled:opacity-50" disabled={busy} onClick={analyzeLink}>{busy ? "Fetching & analyzing…" : "Fetch & analyze link(s)"}</button>
+            <p className="text-xs text-neutral-500">Paste one link per line, up to 20. Only public Huawei hosts are allowed.</p>
           </div>
         )}
       </div>
@@ -163,13 +178,19 @@ export default function AnalyzePage() {
       {result && <AnalysisCard result={result} />}
 
       <div className="card space-y-3">
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-lg font-semibold">History</h2>
-          <span className="text-xs text-neutral-500">{history.length} analyses, {deletedCount} deleted binaries</span>
+          <div className="flex items-center gap-2">
+            <select className="input w-auto py-1 text-xs" value={sdkFilter} onChange={(e) => setSdkFilter(e.target.value)}>
+              <option value="">All detected SDKs</option>
+              {sdkOptions.map((sdk) => <option key={sdk} value={sdk}>{sdk}</option>)}
+            </select>
+            <span className="text-xs text-neutral-500">{filteredHistory.length}/{history.length} analyses, {deletedCount} deleted binaries</span>
+          </div>
         </div>
         <div className="space-y-3">
-          {history.map((item) => <HistoryCard key={item.id} item={item} onSelect={() => setResult(item)} />)}
-          {history.length === 0 && <p className="text-sm text-neutral-400">No analyses yet.</p>}
+          {filteredHistory.map((item) => <HistoryCard key={item.id} item={item} onSelect={() => setResult(item)} />)}
+          {filteredHistory.length === 0 && <p className="text-sm text-neutral-400">No analyses match this SDK filter.</p>}
         </div>
       </div>
     </div>

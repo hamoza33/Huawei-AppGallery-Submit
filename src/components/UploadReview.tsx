@@ -120,6 +120,29 @@ export function UploadReview({ upload: initial }: { upload: UploadData }) {
     }
   }
 
+  async function regenerate(kind: "metadata" | "screenshots") {
+    setBusy(true);
+    try {
+      const res = await fetch(`/api/uploads/${upload.id}/regenerate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ kind }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json.error ?? `Could not regenerate ${kind}`);
+      setUpload((prev) => ({
+        ...prev,
+        status: kind === "metadata" ? "GENERATING_METADATA" : "GENERATING_SCREENSHOTS",
+        currentStep: `regenerate-${kind}`,
+        errorMessage: null,
+      }));
+    } catch (error) {
+      alert(error instanceof Error ? error.message : `Could not regenerate ${kind}`);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function approve() {
     setBusy(true);
     const res = await fetch(`/api/uploads/${upload.id}/approve`, { method: "POST" });
@@ -262,6 +285,24 @@ export function UploadReview({ upload: initial }: { upload: UploadData }) {
                   {t("review.rejectButton")}
                 </button>
               )}
+              <button
+                disabled={busy || PENDING_STATUSES.has(upload.status)}
+                onClick={() => regenerate("metadata")}
+                className="btn btn-secondary disabled:opacity-50"
+              >
+                {upload.status === "GENERATING_METADATA" || upload.status === "TRANSLATING"
+                  ? "Regenerating description & translations…"
+                  : "Regenerate description & translations"}
+              </button>
+              <button
+                disabled={busy || PENDING_STATUSES.has(upload.status)}
+                onClick={() => regenerate("screenshots")}
+                className="btn btn-secondary disabled:opacity-50"
+              >
+                {upload.status === "GENERATING_SCREENSHOTS"
+                  ? "Regenerating screenshots…"
+                  : "Regenerate screenshots"}
+              </button>
               <button
                 disabled={testing}
                 onClick={runPublishTest}
