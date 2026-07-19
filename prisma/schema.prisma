@@ -281,6 +281,7 @@ model AppsAdsRun {
 
 model GeneratedIcon {
   id        String   @id @default(cuid())
+  requestId String?  @unique
   gameName  String
   style     String
   filePath  String

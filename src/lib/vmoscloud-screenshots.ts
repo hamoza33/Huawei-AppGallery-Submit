@@ -166,6 +166,9 @@ export async function runVmosCloudScreenshots(
     const launchTaskId = launchResults[0]?.taskId;
     if (launchTaskId) await client.waitForPadTask(launchTaskId, { timeoutMs: 90_000 });
     await new Promise((r) => setTimeout(r, opts.startupDelayMs ?? 45_000));
+    // Some Cocos games draw their title scene before enabling the graphical
+    // Play control. Give that scene a full 20 seconds before first interaction.
+    await new Promise((r) => setTimeout(r, 20_000));
 
     // 3. Capture frames. CRITICAL: take a FRESH /screenshot each frame so every
     //    capture reflects the *current* on-screen state. (The long-preview URL is
@@ -175,13 +178,14 @@ export async function runVmosCloudScreenshots(
     //    successive frames show different stages of the app.
     const count = opts.count ?? 5;
     const results: GeneratedScreenshot[] = [];
-    const dwell = opts.betweenFramesMs ?? 7000;
+    const dwell = opts.betweenFramesMs ?? 20_000;
     const ocrWorker = await createWorker("eng");
     await ocrWorker.setParameters({ tessedit_pageseg_mode: PSM.SPARSE_TEXT });
 
     // Start with conservative taps and then try a small grid of likely primary
     // controls. The grid is app-agnostic but remains inside the content area.
     const navigationPoints: Array<[number, number]> = [
+      [W / 2, 1130],
       [W / 2, H / 2],
       [W / 2, H - 360],
       [W / 2, 760],

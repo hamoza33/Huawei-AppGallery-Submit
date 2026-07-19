@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Download, ImageIcon, LoaderCircle, Sparkles, X } from "lucide-react";
+import { Download, ImageIcon, LoaderCircle, Sparkles } from "lucide-react";
 
 const ICON_STYLES = [
   ["3d-casual", "3D Casual", "Colorful, rounded, polished mobile-game render with a prominent mascot or hero character"],
@@ -42,7 +42,6 @@ export function IconGameCreator() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [history, setHistory] = useState<IconRecord[]>([]);
-  const [selectedIcon, setSelectedIcon] = useState<IconRecord | null>(null);
 
   useEffect(() => {
     (async () => {
@@ -64,13 +63,17 @@ export function IconGameCreator() {
     setError(null);
     if (name.length < 2) { setError("Enter a game name with at least 2 characters."); return; }
     if (name.length > 80) { setError("Game name cannot exceed 80 characters."); return; }
+    const requestId = crypto.randomUUID();
     setBusy(true);
     try {
+      const controller = new AbortController();
+      const timeout = window.setTimeout(() => controller.abort(), 5 * 60 * 1000);
       const response = await fetch("/api/icon-creator", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ gameName: name, style }),
-      });
+        body: JSON.stringify({ gameName: name, style, requestId }),
+        signal: controller.signal,
+      }).finally(() => window.clearTimeout(timeout));
       if (!response.ok) {
         const data = await response.json().catch(() => null) as { error?: string } | null;
         throw new Error(data?.error || "Icon generation failed. Please try again.");
@@ -81,7 +84,12 @@ export function IconGameCreator() {
       setDownloadUrl(data.icon.downloadUrl);
       setHistory((prev) => [data.icon, ...prev.filter((icon) => icon.id !== data.icon.id)].slice(0, 100));
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Icon generation failed. Please try again.");
+      const message = cause instanceof DOMException && cause.name === "AbortError"
+        ? "Generation is taking longer than five minutes. Refresh the history before trying again; the request may still finish on the server."
+        : cause instanceof TypeError
+          ? "The connection ended while the icon was being generated. Refresh the history before clicking Generate again."
+          : cause instanceof Error ? cause.message : "Icon generation failed. Please try again.";
+      setError(message);
     } finally { setBusy(false); }
   }
 
@@ -134,7 +142,10 @@ export function IconGameCreator() {
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
           {history.map((icon) => (
             <div key={icon.id} className="rounded-lg border border-neutral-200 p-3 hover:border-brand hover:bg-neutral-50">
-              <button type="button" onClick={() => setSelectedIcon(icon)} className="block w-full text-left" aria-label={`View ${icon.gameName} icon larger`}>
+              <button type="button" onClick={() => {
+                setImageUrl(icon.imageUrl);
+                setDownloadUrl(icon.downloadUrl);
+              }} className="block w-full text-left" aria-label={`Show ${icon.gameName} in Your icon preview`}>
                 <img src={icon.imageUrl} alt={icon.gameName} className="aspect-square w-full rounded-2xl object-cover" />
                 <div className="mt-2 min-w-0">
                   <div className="truncate text-sm font-medium">{icon.gameName}</div>
@@ -148,19 +159,6 @@ export function IconGameCreator() {
           {history.length === 0 && <p className="text-sm text-neutral-400">No icons generated yet.</p>}
         </div>
       </div>
-
-      {selectedIcon && (
-        <div role="dialog" aria-modal="true" aria-label={`${selectedIcon.gameName} icon preview`} className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4" onClick={() => setSelectedIcon(null)}>
-          <div className="relative w-full max-w-2xl rounded-xl bg-white p-4 shadow-2xl" onClick={(event) => event.stopPropagation()}>
-            <button type="button" onClick={() => setSelectedIcon(null)} className="absolute right-3 top-3 z-10 rounded-full bg-black/60 p-2 text-white hover:bg-black" aria-label="Close preview"><X className="h-5 w-5" /></button>
-            <img src={selectedIcon.imageUrl} alt={selectedIcon.gameName} className="mx-auto max-h-[72vh] w-auto max-w-full rounded-3xl object-contain" />
-            <div className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-              <div><div className="font-semibold">{selectedIcon.gameName}</div><div className="text-sm text-neutral-500">{selectedIcon.style} · {selectedIcon.width} × {selectedIcon.height}</div></div>
-              <a href={selectedIcon.downloadUrl} download className="btn btn-primary gap-2"><Download className="h-4 w-4" /> Download PNG</a>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

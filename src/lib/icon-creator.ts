@@ -108,7 +108,7 @@ export async function generateGameIcon(gameName: string, styleId: IconStyleId): 
   return normalizeRoundedIcon(source);
 }
 
-export async function saveGeneratedIcon(gameName: string, styleId: IconStyleId, image: Buffer) {
+export async function saveGeneratedIcon(gameName: string, styleId: IconStyleId, image: Buffer, requestId?: string) {
   if (image.length > ICON_MAX_BYTES) throw new Error("Generated image is unexpectedly large.");
   await fs.mkdir(ICON_STORE_DIR, { recursive: true });
   const fileName = `${Date.now()}-${Math.random().toString(36).slice(2, 10)}.png`;
@@ -118,6 +118,7 @@ export async function saveGeneratedIcon(gameName: string, styleId: IconStyleId, 
   const stat = await fs.stat(filePath);
   return prisma.generatedIcon.create({
     data: {
+      requestId,
       gameName,
       style: styleId,
       filePath,
@@ -126,6 +127,10 @@ export async function saveGeneratedIcon(gameName: string, styleId: IconStyleId, 
       height: ICON_SIZE,
     },
   });
+}
+
+export async function getGeneratedIconByRequestId(requestId: string) {
+  return prisma.generatedIcon.findUnique({ where: { requestId } });
 }
 
 export async function getGeneratedIconRecord(id: string) {

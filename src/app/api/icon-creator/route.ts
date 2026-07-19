@@ -1,8 +1,8 @@
 import { NextResponse } from "next/server";
-import { generateGameIcon, getIconStyle, listGeneratedIcons, saveGeneratedIcon, validateGameName } from "@/lib/icon-creator";
+import { generateGameIcon, getGeneratedIconByRequestId, getIconStyle, listGeneratedIcons, saveGeneratedIcon, validateGameName } from "@/lib/icon-creator";
 
 export const runtime = "nodejs";
-export const maxDuration = 120;
+export const maxDuration = 300;
 
 function serialize(icon: { id: string; gameName: string; style: string; fileSize: number; width: number; height: number; createdAt: Date }) {
   return {
@@ -29,14 +29,18 @@ export async function POST(request: Request) {
     if (!contentType.includes("application/json")) {
       return NextResponse.json({ error: "Content-Type must be application/json." }, { status: 415 });
     }
-    const body = await request.json().catch(() => null) as { gameName?: unknown; style?: unknown } | null;
+    const body = await request.json().catch(() => null) as { gameName?: unknown; style?: unknown; requestId?: unknown } | null;
     if (!body || typeof body !== "object") {
       return NextResponse.json({ error: "Invalid request body." }, { status: 400 });
     }
     const gameName = validateGameName(body.gameName);
     const style = getIconStyle(body.style);
+    const requestId = typeof body.requestId === "string" && /^[a-f0-9-]{16,64}$/i.test(body.requestId) ? body.requestId : null;
+    if (!requestId) return NextResponse.json({ error: "A valid generation request ID is required." }, { status: 400 });
+    const existing = await getGeneratedIconByRequestId(requestId);
+    if (existing) return NextResponse.json({ icon: serialize(existing) });
     const image = await generateGameIcon(gameName, style.id);
-    const saved = await saveGeneratedIcon(gameName, style.id, image);
+    const saved = await saveGeneratedIcon(gameName, style.id, image, requestId);
     return NextResponse.json({ icon: serialize(saved) }, { status: 201 });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Icon generation failed.";
