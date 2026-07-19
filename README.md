@@ -50,6 +50,7 @@ OpenAI-compatible endpoints.
 ## Prerequisites
 - **Node.js** ≥ 20
 - **Python** ≥ 3.10 + `venv` (for Debugger DEX ad-unit scanning)
+- **Java** ≥ 8 (required by Apktool Search; Java 21 recommended)
 - **Ruby** ≥ 3.1 + **Bundler** (for Fastlane)
 - **PostgreSQL**
 - A C compiler (`gcc`) to build `appgallerycli`
@@ -75,16 +76,19 @@ cp .env.example .env   # fill in values
 # 2. DEX scanner (creates .venv/dex-scanner; required by "Search .dex files")
 npm run setup:dex-scanner
 
-# 3. Database
+# 3. Apktool scanner (requires java; downloads pinned official Apktool release)
+npm run setup:apktool
+
+# 4. Database
 npm run db:push
 
-# 4. Fastlane plugin (Ruby) — installs fastlane + the Huawei plugin
+# 5. Fastlane plugin (Ruby) — installs fastlane + the Huawei plugin
 cd fastlane_runner && bundle config set --local path 'vendor/bundle' && bundle install && cd ..
 
-# 5. Compile the appgallerycli downloader
+# 6. Compile the appgallerycli downloader
 gcc -O2 -o native/appgallerycli/appgallerycli native/appgallerycli/appgallerycli.c
 
-# 6. Run (two terminals)
+# 7. Run (two terminals)
 npm run worker     # background jobs (parse, AI, publish, download)
 npm run dev        # web UI at http://localhost:3000
 ```

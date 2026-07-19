@@ -17,6 +17,9 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const execFileAsync = promisify(execFile);
 const DEX_SCANNER_PYTHON = process.env.DEX_SCANNER_PYTHON || path.join(process.cwd(), ".venv", "dex-scanner", "bin", "python");
 const DEX_SCANNER_SCRIPT = path.join(process.cwd(), "scripts", "scan-dex-ad-units.py");
+const APKTOOL_JAR = process.env.APKTOOL_JAR || path.join(process.cwd(), ".tools", "apktool", "apktool.jar");
+const APKTOOL_JAVA = process.env.APKTOOL_JAVA || path.join(process.cwd(), ".tools", "java21", "bin", "java");
+const APKTOOL_QUOTED_RE = /"[a-z][0-9][a-z0-9]{8}"/g;
 
 type AdUnits = Record<string, string>;
 
@@ -100,6 +103,36 @@ async function scanDexAdUnits(apkPath: string): Promise<{ adUnits: AdUnits; evid
   return JSON.parse(line) as { adUnits: AdUnits; evidence: unknown[] };
 }
 
+async function scanApktool(apkPath: string, runDir: string): Promise<{ matches: string[]; evidence: string }> {
+  const outputDir = path.join(runDir, "apktool-decoded");
+  await fs.rm(outputDir, { recursive: true, force: true });
+  await execFileAsync(APKTOOL_JAVA, ["-jar", APKTOOL_JAR, "d", "--force", "--output", outputDir, apkPath], {
+    timeout: 15 * 60_000,
+    maxBuffer: 10 * 1024 * 1024,
+  });
+  const found = new Set<string>();
+  const evidence: string[] = [];
+  async function walk(dir: string): Promise<void> {
+    for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) { await walk(full); continue; }
+      const stat = await fs.stat(full);
+      if (stat.size > 20 * 1024 * 1024) continue;
+      let text: string;
+      try { text = await fs.readFile(full, "utf8"); } catch { continue; }
+      const lines = text.split(/\r?\n/);
+      for (let index = 0; index < lines.length; index++) {
+        const matches = lines[index].match(APKTOOL_QUOTED_RE);
+        if (!matches) continue;
+        for (const quoted of matches) found.add(quoted);
+        if (evidence.length < 500) evidence.push(`${path.relative(outputDir, full)}:${index + 1}: ${lines[index].trim()}`);
+      }
+    }
+  }
+  await walk(outputDir);
+  return { matches: [...found].sort(), evidence: evidence.join("\n") };
+}
+
 export async function processNextDebugRun(): Promise<boolean> {
   const queued = await prisma.debugRun.findFirst({ where: { status: "QUEUED" }, orderBy: { createdAt: "asc" } });
   if (!queued) return false;
@@ -111,6 +144,12 @@ export async function processNextDebugRun(): Promise<boolean> {
   try {
     const parsed = await parseApk(queued.apkPath, path.dirname(queued.apkPath));
     packageName = parsed.packageName;
+    if (queued.mode === "APKTOOL") {
+      await prisma.debugRun.update({ where: { id: queued.id }, data: { packageName, step: "apktool-decompile" } });
+      const result = await scanApktool(queued.apkPath, path.dirname(queued.apkPath));
+      await prisma.debugRun.update({ where: { id: queued.id }, data: { status: "SUCCEEDED", step: "completed", candidateIds: result.matches, logExcerpt: result.evidence.slice(0, 50_000), finishedAt: new Date() } });
+      return true;
+    }
     if (queued.mode === "DEX") {
       await prisma.debugRun.update({ where: { id: queued.id }, data: { packageName, step: "scan-dex-files" } });
       const result = await scanDexAdUnits(queued.apkPath);
@@ -155,6 +194,11 @@ export async function processNextDebugRun(): Promise<boolean> {
     if (client && padCode && packageName) {
       await client.stopApp([padCode], packageName).catch(() => {});
       await client.uninstallApp([padCode], packageName).catch(() => {});
+    }
+    if (queued.mode === "APKTOOL") {
+      // Apktool runs are intentionally ephemeral: retain DB history/results,
+      // but remove both the source APK and all decompiled output on success or failure.
+      await fs.rm(path.dirname(queued.apkPath), { recursive: true, force: true }).catch(() => {});
     }
   }
   return true;

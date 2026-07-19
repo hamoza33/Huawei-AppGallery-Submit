@@ -17,7 +17,8 @@ export async function POST(request: Request) {
     if (typeof requestId !== "string" || !/^[a-f0-9-]{16,64}$/i.test(requestId)) return NextResponse.json({ error: "A valid request ID is required." }, { status: 400 });
     const existing = await prisma.debugRun.findUnique({ where: { requestId } });
     if (existing) return NextResponse.json({ run: serializeDebugRun(existing) });
-    const mode = form.get("mode") === "DEX" ? "DEX" : "VMOS";
+    const submittedMode = form.get("mode");
+    const mode = submittedMode === "DEX" || submittedMode === "APKTOOL" ? submittedMode : "VMOS";
     const file = form.get("apk");
     const url = form.get("url");
     const hasFile = file instanceof File && file.size > 0;
