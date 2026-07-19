@@ -1,5 +1,7 @@
 import { promises as fs } from "fs";
 import path from "path";
+import { execFile } from "child_process";
+import { promisify } from "util";
 import AdmZip from "adm-zip";
 import { prisma } from "./db";
 import { parseApk } from "./apk-parser";
@@ -12,16 +14,21 @@ const DEBUG_DIR = process.env.DEBUG_STORE_DIR || path.join(process.cwd(), "uploa
 const MAX_BYTES = 1024 * 1024 * 1024;
 const CANDIDATE_RE = /"[a-z][0-9][a-z0-9]{8}"/g;
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const execFileAsync = promisify(execFile);
+const DEX_SCANNER_PYTHON = process.env.DEX_SCANNER_PYTHON || path.join(process.cwd(), ".venv", "dex-scanner", "bin", "python");
+const DEX_SCANNER_SCRIPT = path.join(process.cwd(), "scripts", "scan-dex-ad-units.py");
+
+type AdUnits = Record<string, string>;
 
 function candidates(text: string): string[] {
   return [...new Set(text.match(CANDIDATE_RE) ?? [])].slice(0, 500);
 }
 
-export function serializeDebugRun(row: { id: string; source: string; sourceUrl: string | null; filename: string; apkSize: bigint; packageName: string | null; status: string; step: string | null; candidateIds: string[]; logExcerpt: string | null; errorMessage: string | null; startedAt: Date | null; finishedAt: Date | null; createdAt: Date; updatedAt: Date }) {
+export function serializeDebugRun(row: { id: string; source: string; sourceUrl: string | null; filename: string; apkSize: bigint; packageName: string | null; status: string; mode: string; step: string | null; candidateIds: string[]; adUnits: unknown; logExcerpt: string | null; errorMessage: string | null; startedAt: Date | null; finishedAt: Date | null; createdAt: Date; updatedAt: Date }) {
   return { ...row, apkSize: row.apkSize.toString(), startedAt: row.startedAt?.toISOString() ?? null, finishedAt: row.finishedAt?.toISOString() ?? null, createdAt: row.createdAt.toISOString(), updatedAt: row.updatedAt.toISOString() };
 }
 
-export async function createDebugRunFromFile(file: File, requestId: string) {
+export async function createDebugRunFromFile(file: File, requestId: string, mode = "VMOS") {
   if (!file.name.toLowerCase().endsWith(".apk")) throw new Error("Only APK files are accepted.");
   if (file.size > MAX_BYTES) throw new Error("APK exceeds the 1 GB debugger limit.");
   const existing = await prisma.debugRun.findUnique({ where: { requestId } });
@@ -32,17 +39,17 @@ export async function createDebugRunFromFile(file: File, requestId: string) {
   const apkPath = path.join(dir, "app.apk");
   const buf = Buffer.from(await file.arrayBuffer());
   await fs.writeFile(apkPath, buf);
-  return prisma.debugRun.create({ data: { id, requestId, source: "upload", filename: path.basename(file.name), apkPath, apkSize: BigInt(buf.length) } });
+  return prisma.debugRun.create({ data: { id, requestId, source: "upload", mode, filename: path.basename(file.name), apkPath, apkSize: BigInt(buf.length) } });
 }
 
-export async function createDebugRunFromUrl(sourceUrl: string, requestId: string) {
+export async function createDebugRunFromUrl(sourceUrl: string, requestId: string, mode = "VMOS") {
   const existing = await prisma.debugRun.findUnique({ where: { requestId } });
   if (existing) return existing;
   const parsed = validateHuaweiPublicAppUrl(sourceUrl);
   const id = `dbg_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 9)}`;
   const dir = path.join(DEBUG_DIR, id);
   const dl = await downloadHuaweiApk(parsed.appStoreId, dir);
-  return prisma.debugRun.create({ data: { id, requestId, source: "appgallery", sourceUrl: parsed.sourceUrl, filename: path.basename(dl.apkPath), apkPath: dl.apkPath, apkSize: BigInt(dl.size) } });
+  return prisma.debugRun.create({ data: { id, requestId, source: "appgallery", mode, sourceUrl: parsed.sourceUrl, filename: path.basename(dl.apkPath), apkPath: dl.apkPath, apkSize: BigInt(dl.size) } });
 }
 
 async function waitTask(client: VmosCloudClient, taskId: string | number | undefined, timeoutMs = 90_000) {
@@ -82,6 +89,17 @@ function staticCandidateText(apkPath: string): string {
   }).join("\n");
 }
 
+async function scanDexAdUnits(apkPath: string): Promise<{ adUnits: AdUnits; evidence: unknown[] }> {
+  const { stdout } = await execFileAsync(DEX_SCANNER_PYTHON, [DEX_SCANNER_SCRIPT, apkPath], {
+    timeout: 10 * 60_000,
+    maxBuffer: 10 * 1024 * 1024,
+    env: { ...process.env, PYTHONUNBUFFERED: "1" },
+  });
+  const line = stdout.trim().split("\n").filter(Boolean).at(-1);
+  if (!line) throw new Error("DEX scanner returned no result.");
+  return JSON.parse(line) as { adUnits: AdUnits; evidence: unknown[] };
+}
+
 export async function processNextDebugRun(): Promise<boolean> {
   const queued = await prisma.debugRun.findFirst({ where: { status: "QUEUED" }, orderBy: { createdAt: "asc" } });
   if (!queued) return false;
@@ -93,6 +111,13 @@ export async function processNextDebugRun(): Promise<boolean> {
   try {
     const parsed = await parseApk(queued.apkPath, path.dirname(queued.apkPath));
     packageName = parsed.packageName;
+    if (queued.mode === "DEX") {
+      await prisma.debugRun.update({ where: { id: queued.id }, data: { packageName, step: "scan-dex-files" } });
+      const result = await scanDexAdUnits(queued.apkPath);
+      const formatted = Object.entries(result.adUnits).map(([label, id]) => `${label}: ${id}`).join("\n");
+      await prisma.debugRun.update({ where: { id: queued.id }, data: { status: "SUCCEEDED", step: "completed", adUnits: result.adUnits, candidateIds: Object.values(result.adUnits), logExcerpt: formatted, finishedAt: new Date() } });
+      return true;
+    }
     await prisma.debugRun.update({ where: { id: queued.id }, data: { packageName, step: "install-vmos" } });
     client = await vmosClientFromEnv();
     if (!client) throw new Error("VMOS credentials are not configured.");

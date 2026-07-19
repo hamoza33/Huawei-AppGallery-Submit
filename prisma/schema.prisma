@@ -304,8 +304,10 @@ model DebugRun {
   apkSize        BigInt
   packageName    String?
   status         String   @default("QUEUED")
+  mode           String   @default("VMOS")
   step           String?
   candidateIds   String[] @default([])
+  adUnits        Json?
   logExcerpt     String?
   errorMessage   String?
   startedAt      DateTime?
