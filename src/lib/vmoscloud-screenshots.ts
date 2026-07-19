@@ -185,6 +185,7 @@ export async function runVmosCloudScreenshots(
     // Start with conservative taps and then try a small grid of likely primary
     // controls. The grid is app-agnostic but remains inside the content area.
     const navigationPoints: Array<[number, number]> = [
+      [W / 2, 1430],
       [W / 2, 1130],
       [W / 2, H / 2],
       [W / 2, H - 360],

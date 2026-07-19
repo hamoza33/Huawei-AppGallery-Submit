@@ -67,7 +67,7 @@ async function fetchWithConstrainedRedirects(url: string, init: RequestInit, rem
   return res;
 }
 
-async function downloadHuaweiApk(appStoreId: string, destDir: string): Promise<{ apkPath: string; size: number; finalUrl: string }> {
+export async function downloadHuaweiApk(appStoreId: string, destDir: string): Promise<{ apkPath: string; size: number; finalUrl: string }> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), DOWNLOAD_TIMEOUT_MS);
   let tmpPath: string | null = null;

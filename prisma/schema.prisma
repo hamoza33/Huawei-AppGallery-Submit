@@ -132,9 +132,10 @@ model Screenshot {
 
 // Background processing job (one row per workflow step)
 model Job {
-  id       String @id @default(cuid())
-  uploadId String
-  upload   Upload @relation(fields: [uploadId], references: [id], onDelete: Cascade)
+  id        String  @id @default(cuid())
+  requestId String? @unique
+  uploadId  String
+  upload    Upload  @relation(fields: [uploadId], references: [id], onDelete: Cascade)
 
   kind         JobKind
   status       JobStatus @default(QUEUED)
@@ -291,6 +292,28 @@ model GeneratedIcon {
   createdAt DateTime @default(now())
 
   @@index([createdAt])
+}
+
+model DebugRun {
+  id             String   @id @default(cuid())
+  requestId      String?  @unique
+  source         String
+  sourceUrl      String?
+  filename       String
+  apkPath        String
+  apkSize        BigInt
+  packageName    String?
+  status         String   @default("QUEUED")
+  step           String?
+  candidateIds   String[] @default([])
+  logExcerpt     String?
+  errorMessage   String?
+  startedAt      DateTime?
+  finishedAt     DateTime?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  @@index([status, createdAt])
 }
 
 model AppsAdsResult {

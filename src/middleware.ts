@@ -7,10 +7,12 @@ import { verifyExternalApkToken } from "@/lib/external-apk-token";
 const PUBLIC_PATHS = new Set(["/login", "/api/auth/login"]);
 
 function hasValidExternalApkToken(request: NextRequest): boolean {
-  const match = request.nextUrl.pathname.match(/^\/api\/uploads\/([^/]+)\/apk$/);
-  if (!match || !["GET", "HEAD"].includes(request.method)) return false;
+  const uploadMatch = request.nextUrl.pathname.match(/^\/api\/uploads\/([^/]+)\/apk$/);
+  const debugMatch = request.nextUrl.pathname.match(/^\/api\/debugger\/([^/]+)\/apk$/);
+  const tokenSubject = uploadMatch?.[1] ?? (debugMatch ? `debug:${debugMatch[1]}` : null);
+  if (!tokenSubject || !["GET", "HEAD"].includes(request.method)) return false;
   return verifyExternalApkToken(
-    match[1],
+    tokenSubject,
     request.nextUrl.searchParams.get("expires"),
     request.nextUrl.searchParams.get("token"),
   );

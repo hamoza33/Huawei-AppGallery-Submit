@@ -4,6 +4,7 @@ import { prisma } from "../lib/db";
 import { runPreparationPipeline, publishApprovedUpload, stepGenerateMetadata, stepTranslate, stepGenerateScreenshots, stepReadyForReview } from "../lib/workflow";
 import { cleanupExpiredApks } from "../lib/cleanup";
 import { processAppsAdsRun } from "../lib/apps-ads/runner";
+import { processNextDebugRun } from "../lib/debugger";
 
 const POLL_MS = parseInt(process.env.WORKER_POLL_INTERVAL_MS || "5000", 10);
 const CLEANUP_INTERVAL_MS = parseInt(process.env.CLEANUP_INTERVAL_MS || "3600000", 10); // hourly
@@ -123,7 +124,7 @@ async function main() {
   while (true) {
     try {
       await maybeRunCleanup();
-      const did = (await processOneAppsAdsRun()) || (await processOneJob());
+      const did = (await processOneAppsAdsRun()) || (await processOneJob()) || (await processNextDebugRun());
       if (!did) await new Promise((r) => setTimeout(r, POLL_MS));
     } catch (err) {
       console.error("[worker] tick failed:", err);

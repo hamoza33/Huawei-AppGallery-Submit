@@ -126,7 +126,7 @@ export function UploadReview({ upload: initial }: { upload: UploadData }) {
       const res = await fetch(`/api/uploads/${upload.id}/regenerate`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ kind }),
+        body: JSON.stringify({ kind, requestId: crypto.randomUUID() }),
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error ?? `Could not regenerate ${kind}`);

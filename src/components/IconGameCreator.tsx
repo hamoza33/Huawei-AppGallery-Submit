@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Download, ImageIcon, LoaderCircle, Sparkles } from "lucide-react";
+import { Download, ImageIcon, LoaderCircle, Sparkles, X } from "lucide-react";
 
 const ICON_STYLES = [
   ["3d-casual", "3D Casual", "Colorful, rounded, polished mobile-game render with a prominent mascot or hero character"],
@@ -42,6 +42,7 @@ export function IconGameCreator() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [history, setHistory] = useState<IconRecord[]>([]);
+  const [selectedIcon, setSelectedIcon] = useState<IconRecord | null>(null);
 
   useEffect(() => {
     (async () => {
@@ -123,7 +124,7 @@ export function IconGameCreator() {
         </button>
       </form>
 
-      <aside className="card h-fit lg:sticky lg:top-6">
+      <aside className="card h-fit self-start lg:sticky lg:top-0">
         <h2 className="text-base font-semibold">Your icon</h2>
         <p className="mt-1 text-xs text-neutral-500">The downloaded PNG is always exactly 512 × 512 pixels.</p>
         <div className="mt-4 aspect-square overflow-hidden rounded-[22%] border border-neutral-200 bg-gradient-to-br from-neutral-100 to-neutral-200 shadow-inner">
@@ -145,6 +146,7 @@ export function IconGameCreator() {
               <button type="button" onClick={() => {
                 setImageUrl(icon.imageUrl);
                 setDownloadUrl(icon.downloadUrl);
+                setSelectedIcon(icon);
               }} className="block w-full text-left" aria-label={`Show ${icon.gameName} in Your icon preview`}>
                 <img src={icon.imageUrl} alt={icon.gameName} className="aspect-square w-full rounded-2xl object-cover" />
                 <div className="mt-2 min-w-0">
@@ -159,6 +161,19 @@ export function IconGameCreator() {
           {history.length === 0 && <p className="text-sm text-neutral-400">No icons generated yet.</p>}
         </div>
       </div>
+
+      {selectedIcon && (
+        <div role="dialog" aria-modal="true" aria-label={`${selectedIcon.gameName} icon preview`} className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4" onClick={() => setSelectedIcon(null)}>
+          <div className="relative w-full max-w-2xl rounded-xl bg-white p-4 shadow-2xl" onClick={(event) => event.stopPropagation()}>
+            <button type="button" onClick={() => setSelectedIcon(null)} className="absolute right-3 top-3 z-10 rounded-full bg-black/60 p-2 text-white hover:bg-black" aria-label="Close preview"><X className="h-5 w-5" /></button>
+            <img src={selectedIcon.imageUrl} alt={selectedIcon.gameName} className="mx-auto max-h-[72vh] w-auto max-w-full rounded-3xl object-contain" />
+            <div className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div><div className="font-semibold">{selectedIcon.gameName}</div><div className="text-sm text-neutral-500">{selectedIcon.style} · {selectedIcon.width} × {selectedIcon.height}</div></div>
+              <a href={selectedIcon.downloadUrl} download className="btn btn-primary gap-2"><Download className="h-4 w-4" /> Download PNG</a>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
