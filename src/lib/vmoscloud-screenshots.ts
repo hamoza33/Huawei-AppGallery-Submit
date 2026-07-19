@@ -14,6 +14,7 @@ import sharp from "sharp";
 import { vmosClientFromEnv, VmosCloudClient, VmosCloudError } from "./vmoscloud";
 import type { GeneratedScreenshot } from "./screenshots";
 import { getRuntimeCredentials } from "./credentials";
+import { createExternalApkToken } from "./external-apk-token";
 
 const W = 1080;
 const H = 1920;
@@ -38,6 +39,40 @@ async function resolvePadCode(client: VmosCloudClient): Promise<string> {
   // Prefer an online, non-trial pad
   const preferred = pads.find((p) => p.status === 1) ?? pads[0];
   return preferred.padCode;
+}
+
+async function waitForInstalledPackage(
+  client: VmosCloudClient,
+  padCode: string,
+  packageName: string,
+  timeoutMs = 90_000,
+): Promise<void> {
+  const started = Date.now();
+  while (Date.now() - started < timeoutMs) {
+    const results = await client.listInstalledApp([padCode]);
+    const installed = results.some((result) =>
+      result.apps?.some((app) => app.packageName === packageName && (app.appState === undefined || app.appState === 0)),
+    );
+    if (installed) return;
+    await new Promise((resolve) => setTimeout(resolve, 5_000));
+  }
+  throw new VmosCloudError(`VMOS did not install the requested package ${packageName}`);
+}
+
+function normalizedPixelDelta(a: Buffer, b: Buffer): number {
+  const length = Math.min(a.length, b.length);
+  if (length === 0) return 1;
+  let total = 0;
+  for (let i = 0; i < length; i++) total += Math.abs(a[i] - b[i]);
+  return total / (length * 255);
+}
+
+async function areNearDuplicates(firstPath: string, secondPath: string): Promise<boolean> {
+  const [first, second] = await Promise.all([
+    sharp(firstPath).resize(180, 320, { fit: "fill" }).greyscale().raw().toBuffer(),
+    sharp(secondPath).resize(180, 320, { fit: "fill" }).greyscale().raw().toBuffer(),
+  ]);
+  return normalizedPixelDelta(first, second) < 0.012;
 }
 
 async function fetchAndNormalize(
@@ -82,7 +117,8 @@ export async function runVmosCloudScreenshots(
     );
   }
 
-  const apkUrl = `${baseUrl.replace(/\/+$/, "")}/api/uploads/${opts.uploadId}/apk`;
+  const signed = createExternalApkToken(opts.uploadId);
+  const apkUrl = `${baseUrl.replace(/\/+$/, "")}/api/uploads/${opts.uploadId}/apk?expires=${signed.expires}&token=${encodeURIComponent(signed.token)}`;
   await fs.mkdir(opts.outDir, { recursive: true });
 
   // 1. Install (uploadFileV3 with autoInstall=1)
@@ -93,23 +129,20 @@ export async function runVmosCloudScreenshots(
     isAuthorization: false,
   });
   const installTaskId = installResults[0]?.taskId;
-  if (installTaskId) {
-    try {
-      await client.waitForFileTask(installTaskId, { timeoutMs: 5 * 60 * 1000 });
-    } catch (err) {
-      // installation might have succeeded even if poll fails - try to continue
-      console.warn(`Install task ${installTaskId} did not complete cleanly:`, err);
-    }
+  if (!installTaskId) {
+    throw new VmosCloudError("VMOS did not return an install task ID");
   }
+  // VMOS file-task status can remain EXECUTING after auto-install has already
+  // completed. The authoritative readiness check is the installed-app list.
+  // Verify the exact requested package before launching or capturing anything.
+  await waitForInstalledPackage(client, padCode, opts.packageName, 8 * 60 * 1000);
 
   try {
-    // 2. Launch
-    try {
-      await client.startApp([padCode], opts.packageName);
-    } catch (err) {
-      console.warn("startApp failed:", err);
-    }
-    await new Promise((r) => setTimeout(r, opts.startupDelayMs ?? 8000));
+    // 2. Launch. Do not capture anything unless VMOS accepts the launch request.
+    const launchResults = await client.startApp([padCode], opts.packageName);
+    const launchTaskId = launchResults[0]?.taskId;
+    if (launchTaskId) await client.waitForPadTask(launchTaskId, { timeoutMs: 90_000 });
+    await new Promise((r) => setTimeout(r, opts.startupDelayMs ?? 45_000));
 
     // 3. Capture frames. CRITICAL: take a FRESH /screenshot each frame so every
     //    capture reflects the *current* on-screen state. (The long-preview URL is
@@ -121,18 +154,15 @@ export async function runVmosCloudScreenshots(
     const results: GeneratedScreenshot[] = [];
     const dwell = opts.betweenFramesMs ?? 3000;
 
-    // A rotation of navigation gestures to surface different screens.
-    const navigations: Array<() => Promise<unknown>> = [
-      // swipe up (scroll / advance)
-      () => client.simulateSwipe(padCode, W / 2, 1500, W / 2, 500),
-      // tap center (start / interact)
-      () => client.simulateTap(padCode, W / 2, H / 2),
-      // swipe left (next page / carousel)
-      () => client.simulateSwipe(padCode, W - 120, H / 2, 120, H / 2),
-      // tap lower-center (primary button area)
-      () => client.simulateTap(padCode, W / 2, H - 320),
-      // swipe up again (deeper content)
-      () => client.simulateSwipe(padCode, W / 2, 1500, W / 2, 500),
+    // Start with conservative taps and then try a small grid of likely primary
+    // controls. The grid is app-agnostic but remains inside the content area.
+    const navigationPoints: Array<[number, number]> = [
+      [W / 2, H / 2],
+      [W / 2, H - 360],
+      [W / 2, 760],
+      [W - 240, H / 2],
+      [240, H / 2],
+      [W / 2, 520],
     ];
 
     for (let i = 0; i < count; i++) {
@@ -156,7 +186,19 @@ export async function runVmosCloudScreenshots(
       // Navigate to a different stage before the next capture.
       if (i < count - 1) {
         try {
-          await navigations[i % navigations.length]();
+          const foregroundResults = await client.startApp([padCode], opts.packageName);
+          const foregroundTaskId = foregroundResults[0]?.taskId;
+          if (foregroundTaskId) await client.waitForPadTask(foregroundTaskId, { timeoutMs: 60_000 });
+
+          // If the last two captures are effectively unchanged, advance through
+          // additional likely controls rather than repeatedly tapping one spot.
+          const repeated = results.length >= 2 && await areNearDuplicates(
+            results[results.length - 1].path,
+            results[results.length - 2].path,
+          );
+          const pointIndex = repeated ? Math.min(i + 1, navigationPoints.length - 1) : i;
+          const [x, y] = navigationPoints[pointIndex % navigationPoints.length];
+          await client.simulateTap(padCode, x, y);
         } catch {
           /* non-fatal — best-effort navigation */
         }

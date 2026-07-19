@@ -21,7 +21,7 @@ const HUAWEI_HOST_ALLOWLIST = new Set([
   "appdlc-drru.dbankcdn.com",
 ]);
 
-const HUAWEI_HOST_SUFFIXES = [".dbankcloud.cn", ".dbankcdn.com"];
+const HUAWEI_HOST_SUFFIXES = [".dbankcloud.cn", ".dbankcloud.com", ".dbankcdn.com"];
 const BROWSER_UA =
   "Mozilla/5.0 (Linux; Android 12) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Mobile Safari/537.36";
 

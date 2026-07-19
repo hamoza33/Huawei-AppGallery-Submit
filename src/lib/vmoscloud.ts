@@ -367,6 +367,35 @@ export class VmosCloudClient {
     return this.post<VmosTaskDetail[]>("/vcpcloud/api/padApi/padTaskDetail", { taskIds });
   }
 
+  async waitForPadTask(
+    taskId: number | string,
+    opts: { timeoutMs?: number; pollIntervalMs?: number } = {},
+  ): Promise<void> {
+    const timeoutMs = opts.timeoutMs ?? 2 * 60 * 1000;
+    const pollIntervalMs = opts.pollIntervalMs ?? 3000;
+    const started = Date.now();
+    while (Date.now() - started < timeoutMs) {
+      const details = await this.getPadTaskDetail([taskId]);
+      const task = details[0];
+      if (task) {
+        if (task.taskStatus === TASK_STATUS.COMPLETED) return;
+        if (
+          task.taskStatus === TASK_STATUS.ALL_FAILED ||
+          task.taskStatus === TASK_STATUS.PARTIAL_FAILED ||
+          task.taskStatus === TASK_STATUS.CANCELED ||
+          task.taskStatus === TASK_STATUS.TIMEOUT
+        ) {
+          throw new VmosCloudError(
+            `VMOS pad task ${taskId} failed (status ${task.taskStatus}): ${task.errorMsg ?? ""}`,
+            task.taskStatus,
+          );
+        }
+      }
+      await new Promise((resolve) => setTimeout(resolve, pollIntervalMs));
+    }
+    throw new VmosCloudError(`VMOS pad task ${taskId} timed out after ${timeoutMs}ms`);
+  }
+
   /**
    * Block until a file task (install/upload) finishes successfully, or throw.
    */

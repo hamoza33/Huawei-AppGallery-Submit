@@ -2,12 +2,23 @@ import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { SESSION_COOKIE, verifySession } from "@/lib/auth";
 import { isSameOriginRequest } from "@/lib/request-security";
+import { verifyExternalApkToken } from "@/lib/external-apk-token";
 
 const PUBLIC_PATHS = new Set(["/login", "/api/auth/login"]);
 
+function hasValidExternalApkToken(request: NextRequest): boolean {
+  const match = request.nextUrl.pathname.match(/^\/api\/uploads\/([^/]+)\/apk$/);
+  if (!match || !["GET", "HEAD"].includes(request.method)) return false;
+  return verifyExternalApkToken(
+    match[1],
+    request.nextUrl.searchParams.get("expires"),
+    request.nextUrl.searchParams.get("token"),
+  );
+}
+
 export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
-  if (PUBLIC_PATHS.has(pathname)) {
+  if (PUBLIC_PATHS.has(pathname) || hasValidExternalApkToken(request)) {
     if (pathname === "/login" && await verifySession(request.cookies.get(SESSION_COOKIE)?.value)) {
       return NextResponse.redirect(new URL("/", request.url));
     }
