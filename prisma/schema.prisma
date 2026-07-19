@@ -188,9 +188,14 @@ model UploadEvent {
 model ApkAnalysis {
   id               String   @id @default(cuid())
   source           String   @default("upload") // upload | appgallery
+  sourceUrl        String?
+  appStoreId       String?
   filename         String
   apkPath          String?
   apkSize          BigInt?
+  apkDeletedAt     DateTime?
+  status           String   @default("COMPLETED") // PENDING | COMPLETED | FAILED
+  errorMessage     String?
   packageName      String?
   versionName      String?
   versionCode      Int?
@@ -202,6 +207,8 @@ model ApkAnalysis {
   sdks             Json? // detected third-party SDKs [{ name, category, evidence }]
   details          Json? // full parsed info dump
   createdAt        DateTime @default(now())
+
+  @@index([source, createdAt])
 }
 
 // A request to fetch/download an app's APK + info from a public AppGallery link.
@@ -270,6 +277,19 @@ model AppsAdsRun {
   results AppsAdsResult[]
 
   @@index([status, createdAt])
+}
+
+model GeneratedIcon {
+  id        String   @id @default(cuid())
+  gameName  String
+  style     String
+  filePath  String
+  fileSize  Int
+  width     Int      @default(512)
+  height    Int      @default(512)
+  createdAt DateTime @default(now())
+
+  @@index([createdAt])
 }
 
 model AppsAdsResult {

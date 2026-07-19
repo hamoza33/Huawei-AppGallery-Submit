@@ -1,24 +1,29 @@
+import { promises as fs } from "fs";
+import path from "path";
 import sharp from "sharp";
 import { getImageConfig } from "./ai-config";
+import { prisma } from "./db";
 import { getPromptTemplates, renderPromptTemplate } from "./prompt-templates";
 
 export const ICON_SIZE = 512;
+const ICON_STORE_DIR = process.env.ICON_STORE_DIR || path.join(process.cwd(), "uploads", "icons");
+const ICON_MAX_BYTES = 10 * 1024 * 1024;
 
 export const ICON_STYLES = [
-  { id: "3d-casual", label: "3D Casual", description: "Colorful, rounded, polished mobile-game render" },
-  { id: "kids", label: "Kids", description: "Friendly, playful shapes and cheerful primary colors" },
-  { id: "girly", label: "Girly", description: "Cute, glamorous pink and pastel styling with sparkle" },
-  { id: "kawaii", label: "Kawaii", description: "Adorable Japanese-inspired characters and soft colors" },
-  { id: "cartoon", label: "Cartoon", description: "Bold expressive illustrated mascot and clean outlines" },
-  { id: "fantasy", label: "Fantasy", description: "Magical, epic, richly lit fantasy artwork" },
-  { id: "sci-fi", label: "Sci-Fi", description: "Futuristic neon technology and cinematic lighting" },
-  { id: "pixel-art", label: "Pixel Art", description: "Crisp retro game pixels with a modern composition" },
-  { id: "minimal", label: "Minimal", description: "Simple premium symbol, restrained palette, lots of clarity" },
-  { id: "realistic", label: "Realistic", description: "High-detail cinematic realism and dramatic focus" },
-  { id: "clay", label: "Clay", description: "Handcrafted clay characters with soft studio lighting" },
-  { id: "watercolor", label: "Watercolor", description: "Painterly, whimsical washes and textured edges" },
-  { id: "action", label: "Action", description: "Dynamic movement, impact, energy, and bold contrast" },
-  { id: "puzzle", label: "Puzzle", description: "Smart, satisfying colorful objects and visual logic" },
+  { id: "3d-casual", label: "3D Casual", description: "Colorful, rounded, polished mobile-game render with a prominent mascot or hero character" },
+  { id: "kids", label: "Kids", description: "Friendly, playful shapes and cheerful primary colors with a visible character mascot" },
+  { id: "girly", label: "Girly", description: "Cute, glamorous pink and pastel styling with a clearly visible girl or feminine character" },
+  { id: "kawaii", label: "Kawaii", description: "Adorable Japanese-inspired characters and soft colors with an unmistakable mascot" },
+  { id: "cartoon", label: "Cartoon", description: "Bold expressive illustrated mascot character and clean outlines" },
+  { id: "fantasy", label: "Fantasy", description: "Magical, epic, richly lit fantasy artwork centered on a character hero" },
+  { id: "sci-fi", label: "Sci-Fi", description: "Futuristic neon technology with a striking central character or pilot" },
+  { id: "pixel-art", label: "Pixel Art", description: "Crisp retro game pixels with a clear character sprite in the composition" },
+  { id: "minimal", label: "Minimal", description: "Simple premium symbol with a distinct mascot silhouette and restrained palette" },
+  { id: "realistic", label: "Realistic", description: "High-detail cinematic realism focused on one memorable character" },
+  { id: "clay", label: "Clay", description: "Handcrafted clay characters with soft studio lighting and a featured mascot" },
+  { id: "watercolor", label: "Watercolor", description: "Painterly, whimsical washes with a prominent character subject" },
+  { id: "action", label: "Action", description: "Dynamic movement, impact, energy, and bold contrast with a hero character" },
+  { id: "puzzle", label: "Puzzle", description: "Smart, satisfying colorful objects and a clear character guide or mascot" },
 ] as const;
 
 export type IconStyleId = (typeof ICON_STYLES)[number]["id"];
@@ -89,4 +94,32 @@ export async function generateGameIcon(gameName: string, styleId: IconStyleId): 
     .resize(ICON_SIZE, ICON_SIZE, { fit: "cover", position: "centre" })
     .png()
     .toBuffer();
+}
+
+export async function saveGeneratedIcon(gameName: string, styleId: IconStyleId, image: Buffer) {
+  if (image.length > ICON_MAX_BYTES) throw new Error("Generated image is unexpectedly large.");
+  await fs.mkdir(ICON_STORE_DIR, { recursive: true });
+  const fileName = `${Date.now()}-${Math.random().toString(36).slice(2, 10)}.png`;
+  const filePath = path.join(ICON_STORE_DIR, fileName);
+  const normalized = await sharp(image).resize(ICON_SIZE, ICON_SIZE, { fit: "cover", position: "centre" }).png().toBuffer();
+  await fs.writeFile(filePath, normalized);
+  const stat = await fs.stat(filePath);
+  return prisma.generatedIcon.create({
+    data: {
+      gameName,
+      style: styleId,
+      filePath,
+      fileSize: stat.size,
+      width: ICON_SIZE,
+      height: ICON_SIZE,
+    },
+  });
+}
+
+export async function getGeneratedIconRecord(id: string) {
+  return prisma.generatedIcon.findUnique({ where: { id } });
+}
+
+export async function listGeneratedIcons() {
+  return prisma.generatedIcon.findMany({ orderBy: { createdAt: "desc" }, take: 100 });
 }

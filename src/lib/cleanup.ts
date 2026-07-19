@@ -38,3 +38,36 @@ export async function cleanupExpiredAppGalleryApks(now: Date = new Date()): Prom
   }
   return removed;
 }
+
+export async function cleanupExpiredAnalyzerLinkApks(now: Date = new Date()): Promise<number> {
+  const cutoff = new Date(now.getTime() - TWO_DAYS_MS);
+  const candidates = await prisma.apkAnalysis.findMany({
+    where: {
+      source: "appgallery",
+      apkPath: { not: null },
+      createdAt: { lt: cutoff },
+      apkDeletedAt: null,
+    },
+    select: { id: true, apkPath: true },
+  });
+
+  let removed = 0;
+  for (const row of candidates) {
+    if (!row.apkPath) continue;
+    await fs.rm(row.apkPath, { force: true }).catch(() => {});
+    await prisma.apkAnalysis.update({
+      where: { id: row.id },
+      data: { apkPath: null, apkDeletedAt: now },
+    });
+    removed++;
+  }
+  return removed;
+}
+
+export async function cleanupExpiredApks(now: Date = new Date()): Promise<number> {
+  const [appGallery, analyzerLinks] = await Promise.all([
+    cleanupExpiredAppGalleryApks(now),
+    cleanupExpiredAnalyzerLinkApks(now),
+  ]);
+  return appGallery + analyzerLinks;
+}

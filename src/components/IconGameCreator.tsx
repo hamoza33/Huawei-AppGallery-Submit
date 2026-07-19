@@ -4,29 +4,56 @@ import { useEffect, useState } from "react";
 import { Download, ImageIcon, LoaderCircle, Sparkles } from "lucide-react";
 
 const ICON_STYLES = [
-  ["3d-casual", "3D Casual", "Colorful, rounded, polished mobile-game render"],
-  ["kids", "Kids", "Friendly, playful shapes and cheerful primary colors"],
-  ["girly", "Girly", "Cute, glamorous pink and pastel styling with sparkle"],
-  ["kawaii", "Kawaii", "Adorable Japanese-inspired characters and soft colors"],
-  ["cartoon", "Cartoon", "Bold expressive illustrated mascot and clean outlines"],
-  ["fantasy", "Fantasy", "Magical, epic, richly lit fantasy artwork"],
-  ["sci-fi", "Sci-Fi", "Futuristic neon technology and cinematic lighting"],
-  ["pixel-art", "Pixel Art", "Crisp retro game pixels with a modern composition"],
-  ["minimal", "Minimal", "Simple premium symbol, restrained palette, lots of clarity"],
-  ["realistic", "Realistic", "High-detail cinematic realism and dramatic focus"],
-  ["clay", "Clay", "Handcrafted clay characters with soft studio lighting"],
-  ["watercolor", "Watercolor", "Painterly, whimsical washes and textured edges"],
-  ["action", "Action", "Dynamic movement, impact, energy, and bold contrast"],
-  ["puzzle", "Puzzle", "Smart, satisfying colorful objects and visual logic"],
+  ["3d-casual", "3D Casual", "Colorful, rounded, polished mobile-game render with a prominent mascot or hero character"],
+  ["kids", "Kids", "Friendly, playful shapes and cheerful primary colors with a visible character mascot"],
+  ["girly", "Girly", "Cute, glamorous pink and pastel styling with a clearly visible girl or feminine character"],
+  ["kawaii", "Kawaii", "Adorable Japanese-inspired characters and soft colors with an unmistakable mascot"],
+  ["cartoon", "Cartoon", "Bold expressive illustrated mascot character and clean outlines"],
+  ["fantasy", "Fantasy", "Magical, epic, richly lit fantasy artwork centered on a character hero"],
+  ["sci-fi", "Sci-Fi", "Futuristic neon technology with a striking central character or pilot"],
+  ["pixel-art", "Pixel Art", "Crisp retro game pixels with a clear character sprite in the composition"],
+  ["minimal", "Minimal", "Simple premium symbol with a distinct mascot silhouette and restrained palette"],
+  ["realistic", "Realistic", "High-detail cinematic realism focused on one memorable character"],
+  ["clay", "Clay", "Handcrafted clay characters with soft studio lighting and a featured mascot"],
+  ["watercolor", "Watercolor", "Painterly, whimsical washes with a prominent character subject"],
+  ["action", "Action", "Dynamic movement, impact, energy, and bold contrast with a hero character"],
+  ["puzzle", "Puzzle", "Smart, satisfying colorful objects and a clear character guide or mascot"],
 ] as const;
+
 type IconStyleId = (typeof ICON_STYLES)[number][0];
+
+interface IconRecord {
+  id: string;
+  gameName: string;
+  style: string;
+  fileSize: number;
+  width: number;
+  height: number;
+  createdAt: string;
+  imageUrl: string;
+  downloadUrl: string;
+}
 
 export function IconGameCreator() {
   const [gameName, setGameName] = useState("");
   const [style, setStyle] = useState<IconStyleId>("3d-casual");
   const [imageUrl, setImageUrl] = useState<string | null>(null);
+  const [downloadUrl, setDownloadUrl] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [history, setHistory] = useState<IconRecord[]>([]);
+
+  useEffect(() => {
+    (async () => {
+      try {
+        const res = await fetch("/api/icon-creator");
+        const data = (await res.json()) as { icons?: IconRecord[] };
+        setHistory(data.icons ?? []);
+      } catch {
+        /* ignore */
+      }
+    })();
+  }, []);
 
   useEffect(() => () => { if (imageUrl) URL.revokeObjectURL(imageUrl); }, [imageUrl]);
 
@@ -47,10 +74,11 @@ export function IconGameCreator() {
         const data = await response.json().catch(() => null) as { error?: string } | null;
         throw new Error(data?.error || "Icon generation failed. Please try again.");
       }
-      const blob = await response.blob();
-      if (!blob.type.startsWith("image/")) throw new Error("The server returned an invalid image.");
-      const nextUrl = URL.createObjectURL(blob);
+      const data = await response.json() as { icon: IconRecord };
+      const nextUrl = data.icon.imageUrl;
       setImageUrl((previous) => { if (previous) URL.revokeObjectURL(previous); return nextUrl; });
+      setDownloadUrl(data.icon.downloadUrl);
+      setHistory((prev) => [data.icon, ...prev.filter((icon) => icon.id !== data.icon.id)].slice(0, 100));
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Icon generation failed. Please try again.");
     } finally { setBusy(false); }
@@ -94,8 +122,30 @@ export function IconGameCreator() {
             <div className="flex h-full flex-col items-center justify-center gap-3 text-neutral-400"><ImageIcon className="h-14 w-14" /><span className="text-sm">Your generated icon will appear here</span></div>
           )}
         </div>
-        {imageUrl && <a href={imageUrl} download={`${safeFilename}-icon-512.png`} className="btn btn-secondary mt-4 w-full gap-2"><Download className="h-4 w-4" /> Download PNG</a>}
+        {downloadUrl && <a href={downloadUrl} download={`${safeFilename}-icon-512.png`} className="btn btn-secondary mt-4 w-full gap-2"><Download className="h-4 w-4" /> Download PNG</a>}
       </aside>
+
+      <div className="card lg:col-span-2">
+        <div className="mb-3 flex items-center justify-between gap-2">
+          <h2 className="text-lg font-semibold">Icon history</h2>
+          <span className="text-xs text-neutral-500">{history.length} saved icons</span>
+        </div>
+        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+          {history.map((icon) => (
+            <a key={icon.id} href={icon.downloadUrl} className="rounded-lg border border-neutral-200 p-3 hover:border-brand hover:bg-neutral-50">
+              <div className="flex items-center gap-3">
+                <img src={icon.imageUrl} alt={icon.gameName} className="h-16 w-16 rounded-2xl object-cover" />
+                <div className="min-w-0">
+                  <div className="truncate text-sm font-medium">{icon.gameName}</div>
+                  <div className="text-xs text-neutral-500">{icon.style}</div>
+                  <div className="text-xs text-neutral-400">{new Date(icon.createdAt).toLocaleString()}</div>
+                </div>
+              </div>
+            </a>
+          ))}
+          {history.length === 0 && <p className="text-sm text-neutral-400">No icons generated yet.</p>}
+        </div>
+      </div>
     </div>
   );
 }

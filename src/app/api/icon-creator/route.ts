@@ -1,8 +1,27 @@
 import { NextResponse } from "next/server";
-import { generateGameIcon, getIconStyle, validateGameName } from "@/lib/icon-creator";
+import { generateGameIcon, getIconStyle, listGeneratedIcons, saveGeneratedIcon, validateGameName } from "@/lib/icon-creator";
 
 export const runtime = "nodejs";
 export const maxDuration = 120;
+
+function serialize(icon: { id: string; gameName: string; style: string; fileSize: number; width: number; height: number; createdAt: Date }) {
+  return {
+    id: icon.id,
+    gameName: icon.gameName,
+    style: icon.style,
+    fileSize: icon.fileSize,
+    width: icon.width,
+    height: icon.height,
+    createdAt: icon.createdAt.toISOString(),
+    imageUrl: `/api/icon-creator/${icon.id}/file`,
+    downloadUrl: `/api/icon-creator/${icon.id}/file?download=1`,
+  };
+}
+
+export async function GET() {
+  const icons = await listGeneratedIcons();
+  return NextResponse.json({ icons: icons.map(serialize) });
+}
 
 export async function POST(request: Request) {
   try {
@@ -17,15 +36,8 @@ export async function POST(request: Request) {
     const gameName = validateGameName(body.gameName);
     const style = getIconStyle(body.style);
     const image = await generateGameIcon(gameName, style.id);
-    return new NextResponse(new Uint8Array(image), {
-      status: 200,
-      headers: {
-        "Content-Type": "image/png",
-        "Content-Length": String(image.length),
-        "Cache-Control": "no-store",
-        "X-Content-Type-Options": "nosniff",
-      },
-    });
+    const saved = await saveGeneratedIcon(gameName, style.id, image);
+    return NextResponse.json({ icon: serialize(saved) }, { status: 201 });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Icon generation failed.";
     const isInputError = /required|at least|exceed|unsupported|choose|valid style/i.test(message);

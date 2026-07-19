@@ -2,7 +2,7 @@
 // Run with: `npm run worker` (separate process from Next.js).
 import { prisma } from "../lib/db";
 import { runPreparationPipeline, publishApprovedUpload } from "../lib/workflow";
-import { cleanupExpiredAppGalleryApks } from "../lib/cleanup";
+import { cleanupExpiredApks } from "../lib/cleanup";
 import { processAppsAdsRun } from "../lib/apps-ads/runner";
 
 const POLL_MS = parseInt(process.env.WORKER_POLL_INTERVAL_MS || "5000", 10);
@@ -29,8 +29,8 @@ async function maybeRunCleanup() {
   if (now - lastCleanup < CLEANUP_INTERVAL_MS) return;
   lastCleanup = now;
   try {
-    const removed = await cleanupExpiredAppGalleryApks();
-    if (removed > 0) console.log(`[worker] cleanup removed ${removed} expired AppGallery APK(s)`);
+    const removed = await cleanupExpiredApks();
+    if (removed > 0) console.log(`[worker] cleanup removed ${removed} expired APK(s)`);
   } catch (err) {
     console.error("[worker] cleanup failed:", err);
   }

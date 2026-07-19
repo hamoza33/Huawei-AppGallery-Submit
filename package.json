@@ -12,6 +12,7 @@
     "db:push": "prisma db push",
     "db:migrate": "prisma migrate dev",
     "db:deploy": "prisma migrate deploy",
+    "cleanup:apks": "tsx src/scripts/cleanup-apks.ts",
     "worker": "tsx src/worker/index.ts"
   },
   "dependencies": {
