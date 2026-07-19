@@ -49,6 +49,7 @@ OpenAI-compatible endpoints.
 
 ## Prerequisites
 - **Node.js** ≥ 20
+- **Python** ≥ 3.10 + `venv` (for Debugger DEX ad-unit scanning)
 - **Ruby** ≥ 3.1 + **Bundler** (for Fastlane)
 - **PostgreSQL**
 - A C compiler (`gcc`) to build `appgallerycli`
@@ -71,16 +72,19 @@ See [`.env.example`](./.env.example). Key vars:
 npm install
 cp .env.example .env   # fill in values
 
-# 2. Database
+# 2. DEX scanner (creates .venv/dex-scanner; required by "Search .dex files")
+npm run setup:dex-scanner
+
+# 3. Database
 npm run db:push
 
-# 3. Fastlane plugin (Ruby) — installs fastlane + the Huawei plugin
+# 4. Fastlane plugin (Ruby) — installs fastlane + the Huawei plugin
 cd fastlane_runner && bundle config set --local path 'vendor/bundle' && bundle install && cd ..
 
-# 4. Compile the appgallerycli downloader
+# 5. Compile the appgallerycli downloader
 gcc -O2 -o native/appgallerycli/appgallerycli native/appgallerycli/appgallerycli.c
 
-# 5. Run (two terminals)
+# 6. Run (two terminals)
 npm run worker     # background jobs (parse, AI, publish, download)
 npm run dev        # web UI at http://localhost:3000
 ```

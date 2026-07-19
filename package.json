@@ -13,6 +13,7 @@
     "db:migrate": "prisma migrate dev",
     "db:deploy": "prisma migrate deploy",
     "cleanup:apks": "tsx src/scripts/cleanup-apks.ts",
+    "setup:dex-scanner": "bash scripts/install-dex-scanner.sh",
     "worker": "tsx src/worker/index.ts"
   },
   "dependencies": {
