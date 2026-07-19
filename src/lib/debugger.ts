@@ -10,7 +10,7 @@ import { vmosClientFromEnv, type VmosCloudClient } from "./vmoscloud";
 
 const DEBUG_DIR = process.env.DEBUG_STORE_DIR || path.join(process.cwd(), "uploads", "debugger");
 const MAX_BYTES = 1024 * 1024 * 1024;
-const CANDIDATE_RE = /[a-z][0-9][a-z0-9]{8}/g;
+const CANDIDATE_RE = /"[a-z][0-9][a-z0-9]{8}"/g;
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function candidates(text: string): string[] {

@@ -16,7 +16,7 @@ export function DebuggerForm() {
       <div><label className="label">Upload APK</label><input type="file" accept=".apk,application/vnd.android.package-archive" className="input" onChange={e=>{setFile(e.target.files?.[0]??null);if(e.target.files?.[0])setUrl("")}} disabled={busy}/></div>
       <div className="text-center text-xs font-medium uppercase text-neutral-400">or</div>
       <div><label className="label">Huawei AppGallery link</label><input className="input font-mono text-xs" value={url} onChange={e=>{setUrl(e.target.value);if(e.target.value)setFile(null)}} placeholder="https://appgallery.huawei.com/app/C106108165" disabled={busy}/></div>
-      <p className="text-xs text-neutral-500">The debugger installs the APK in VMOS, launches it, waits 20 seconds, interacts for at least one minute, scans runtime logs and APK content, then reports matches for <code>[a-z][0-9][a-z0-9]{`{8}`}</code>. Matches are candidates and may include unrelated identifiers.</p>
+      <p className="text-xs text-neutral-500">The debugger installs the APK in VMOS, launches it, waits 20 seconds, interacts for at least one minute, scans runtime logs and APK content, then reports exact quoted matches for <code>&quot;[a-z][0-9][a-z0-9]{`{8}`}&quot;</code>. The literal surrounding double quotation marks are required. Matches are candidates and may include unrelated identifiers.</p>
       {error&&<div className="rounded border border-red-200 bg-red-50 p-2 text-sm text-red-800">{error}</div>}
       <button className="btn btn-primary gap-2" disabled={busy}>{busy?<LoaderCircle className="h-4 w-4 animate-spin"/>:<Bug className="h-4 w-4"/>}{busy?"Uploading/downloading…":"Start VMOS debugger"}</button>
     </form>
